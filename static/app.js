@@ -91,6 +91,7 @@ function applyState(state) {
   deselect();
   refreshVisible();
   showSaveState();
+  syncScanBar();
   if (!$("#findpanel").hidden) runFind(true);
   renderOrganizer();
 }
@@ -129,6 +130,7 @@ function updateStatus() {
   $("#statusSave").classList.toggle("good", saved);
   $("#statusHint").textContent = TOOL_HINTS[S.tool] || "";
   $("#dName").textContent = S.doc.name;
+  $("#dName").setAttribute("aria-label", `Rename ${S.doc.name}`);
   $("#dPages").textContent = total;
   $("#dSize").textContent = `${(info.w / CM).toFixed(1)} × ${(info.h / CM).toFixed(1)} cm`;
   $("#dSaved").textContent = label;
@@ -184,6 +186,7 @@ async function activateTab(tab) {
     $("#zoomLabel").textContent = Math.round(S.zoom * 100) + "%";
     showSaveState();
     refreshVisible();
+    syncScanBar();
     if (!$("#findpanel").hidden) runFind(false);
   }
   $("#scroller").scrollTop = tab.scrollTop;
@@ -233,7 +236,12 @@ function renderTabs() {
     name.title = tab.name;
     name.setAttribute("role", "tab");
     name.setAttribute("aria-selected", isActive ? "true" : "false");
-    name.onclick = () => activateTab(tab);
+    // Clicking the tab that is already open must not redraw the tabs, or a double-click is lost.
+    name.onclick = ev => {
+      if (tab === S.active && S.view === "editor") { if (ev.detail === 2) startTabRename(tab, t); return; }
+      activateTab(tab);
+    };
+    name.title = `${tab.name}\nDouble-click to rename`;
     const x = el("button", "tabclose", t);
     x.innerHTML = icon("x");
     x.title = "Close tab";
@@ -262,6 +270,7 @@ function showView(view) {
   S.view = view;
   $("#home").hidden = view !== "home";
   $("#saved").hidden = view !== "saved";
+  $("#sigs").hidden = view !== "sigs";
   const editing = view === "editor";
   $("#topbar").hidden = !editing;
   $("#workspace").hidden = !editing;
@@ -269,6 +278,7 @@ function showView(view) {
   if (!editing) { $("#formatbar").hidden = true; $("#imagebar").hidden = true; $("#areabar").hidden = true; closeOrganizer(); }
   $("#homeBtn").classList.toggle("active", view === "home");
   $("#savedBtn").classList.toggle("active", view === "saved");
+  $("#sigsBtn").classList.toggle("active", view === "sigs");
   renderTabs();
 }
 
@@ -278,7 +288,8 @@ async function goTo(view) {
   deselect();
   rememberActiveTab();
   showView(view);
-  await refreshLibrary();
+  if (view === "sigs") await refreshSignatures();
+  else await refreshLibrary();
 }
 
 async function refreshLibrary() {
@@ -563,10 +574,7 @@ function drawLayer(p) {
     const chip = el("button", "pagechip", p.node);
     chip.textContent = "Make scanned text editable";
     chip.title = "Reads the words in this page's picture so you can edit them";
-    chip.onclick = async ev => {
-      ev.stopPropagation();
-      await op({ type: "ocr", page: p.index }, "Reading the page… this can take a moment");
-    };
+    chip.onclick = ev => { ev.stopPropagation(); readScans([p.index]); };
   }
 }
 
@@ -606,6 +614,7 @@ function bindLayer(p) {
     if (S.editor) { commitEditor(); return; }
     deselect();
     if (S.tool === "place") { ev.preventDefault(); placeStamp(p, pagePoint(p, ev)); return; }
+    if (S.tool === "edit" && S.doc.pages[p.index] && S.doc.pages[p.index].scan) { offerScan(p.index); return; }
     if (S.tool === "text" || S.tool === "erase" || S.tool === "select") startMarquee(p, ev);
   };
 }
@@ -1254,6 +1263,7 @@ $$("#formatbar button").forEach(b => b.addEventListener("mousedown", keepSelecti
 $("#newTabBtn").onclick = $("#landingOpen").onclick = () => $("#filePdf").click();
 $("#homeBtn").onclick = () => goTo("home");
 $("#savedBtn").onclick = $("#seeSaved").onclick = () => goTo("saved");
+$("#sigsBtn").onclick = () => goTo("sigs");
 $("#savedSearch").oninput = renderSaved;
 $("#filePdf").onchange = async e => {
   const files = [...e.target.files]; e.target.value = "";
@@ -1348,6 +1358,7 @@ window.addEventListener("keydown", ev => {
     ev.preventDefault();
     op({ type: "delete_image", page: S.selected.p.index, id: S.selected.img.id });
   }
+  else if (ev.key === "F2") { ev.preventDefault(); renameActive(); }
   else if (ev.key === "Escape" && !$("#organizer").hidden) closeOrganizer();
   else if (ev.key === "Escape") { deselect(); setTool("edit"); }
   else if (!ctrl && k === "v") setTool("edit");
@@ -1379,6 +1390,10 @@ window.addEventListener("drop", async ev => {
     return;
   }
   const f = files[0];
+  if (S.view === "sigs") {
+    for (const img of files.filter(x => x.type.startsWith("image/"))) await storeSignatureFile(img);
+    return;
+  }
   if (f && f.type.startsWith("image/") && S.doc && S.view === "editor") {
     const node = ev.target.closest && ev.target.closest(".page");
     const page = node ? S.pages[+node.dataset.page] : null;
@@ -1455,6 +1470,8 @@ function paletteActions() {
   const list = [
     ["home", "Go to Home", () => goTo("home")],
     ["bookmark", "Go to Saved PDFs", () => goTo("saved")],
+    ["sign", "Go to My signatures", () => goTo("sigs")],
+    ["upload", "Upload a handwritten signature", () => $("#fileSigStore").click()],
     ["upload", "Open a PDF", click("#filePdf")],
     [document.documentElement.dataset.theme === "dark" ? "sun" : "moon", "Switch between light and dark", toggleTheme],
   ];
@@ -1479,6 +1496,7 @@ function paletteActions() {
       ["rotate", `Rotate page ${page + 1}`, () => rotatePage(page)],
       ["plus", `Insert blank page after page ${page + 1}`, () => insertPage(page)],
       ["trash", `Delete page ${page + 1}`, () => deletePage(page)],
+      ["pencil", "Rename this PDF", renameActive, "F2"],
       ["search", "Find and replace", openFind, "Ctrl+F"],
       ["sign", "Sign: draw, type or upload a signature", () => openSign("draw")],
       ["calendar", "Add today's date", () => openSign("date")],
@@ -1550,6 +1568,103 @@ window.addEventListener("keydown", ev => {
     ev.preventDefault(); ev.stopPropagation(); openFind();
   }
 }, true);
+
+// ------------------------------------------------------------------ rename
+async function renameTab(tab, raw) {
+  const name = raw.trim();
+  if (!name || name === tab.name || `${name}.pdf` === tab.name) return;
+  const state = await withBusy("Renaming…", () => api(`/api/rename?doc=${tab.id}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+  }));
+  if (!state) return;
+  tab.name = state.name;
+  if (tab.state) tab.state.name = state.name;
+  if (tab.first) tab.first.name = state.name;
+  if (tab === S.active && S.doc) S.doc.name = state.name;
+  renderTabs();
+  updateStatus();
+  toast(`Renamed to ${state.name}. Downloads use this name.`);
+}
+
+function startTabRename(tab, tabEl) {
+  const button = $(".tabname", tabEl);
+  if (!button) return;
+  const input = document.createElement("input");
+  input.className = "tabrename";
+  input.value = tab.name.replace(/\.pdf$/i, "");
+  input.setAttribute("aria-label", "New name for this PDF");
+  input.spellcheck = false;
+  tabEl.draggable = false;
+  button.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = async keep => {
+    if (done) return;
+    done = true;
+    if (keep) await renameTab(tab, input.value);
+    renderTabs();
+  };
+  input.onkeydown = ev => {
+    ev.stopPropagation(); // typing a name must not trigger tool shortcuts
+    if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
+    if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+  };
+  input.onblur = () => finish(true);
+  input.onpointerdown = ev => ev.stopPropagation();
+  input.ondblclick = ev => ev.stopPropagation();
+}
+
+function renameActive() {
+  if (S.view !== "editor" || !S.active) return;
+  const el = [...$$(".tab")].find(t => t.classList.contains("active"));
+  if (el) startTabRename(S.active, el);
+}
+
+$("#dName").onclick = renameActive;
+
+// ------------------------------------------------------------ scanned pages
+const scanPages = () => (S.doc ? S.doc.pages.map((p, i) => (p.scan ? i : -1)).filter(i => i >= 0) : []);
+
+function syncScanBar() {
+  const pages = scanPages();
+  const show = S.view === "editor" && pages.length > 0 && !(S.active && S.active.scanHidden);
+  $("#scanbar").hidden = !show;
+  if (!show) return;
+  const all = pages.length === S.doc.pages.length;
+  $("#scanTitle").textContent = all ? (pages.length === 1 ? "This PDF is a scan" : `This PDF is a scan (${pages.length} pages)`)
+    : `${pages.length} page${pages.length === 1 ? " is a scan" : "s are scans"}: ${pages.map(i => i + 1).join(", ")}`;
+}
+
+let reading = false;
+async function readScans(pages) {
+  if (reading || !pages.length) return;
+  reading = true;
+  await commitEditor();
+  let found = 0;
+  try {
+    for (const [k, index] of pages.entries()) {
+      const label = pages.length > 1 ? `Reading page ${index + 1} (${k + 1} of ${pages.length})…` : "Reading the page…";
+      const before = S.doc.pages.length;
+      const state = await op({ type: "ocr", page: index }, `${label} this can take a few seconds`);
+      if (!state || state.pages.length !== before) break;
+      if (!state.pages[index].scan) found++;
+    }
+  } finally { reading = false; }
+  if (found) toast("The text can now be edited: click any words to change them. Recognised text can contain mistakes, so check it.");
+}
+
+async function offerScan(index) {
+  const sure = await ask({
+    title: `Make page ${index + 1}'s text editable?`,
+    text: "This page is a scanned picture, so its words can't be clicked yet. The editor can read them, which takes a few seconds, and then you can change any text.",
+    ok: "Read the text",
+  });
+  if (sure !== null) readScans([index]);
+}
+
+$("#scanAll").onclick = () => readScans(scanPages());
+$("#scanClose").onclick = () => { if (S.active) S.active.scanHidden = true; syncScanBar(); };
 
 // ------------------------------------------------------------ find and replace
 const find = { hits: [], at: 0, seq: 0, timer: null };
@@ -1672,42 +1787,365 @@ function dateChoices() {
   ];
 }
 
-function savedSignatures() {
-  try { return JSON.parse(localStorage.getItem("pdfeditor-signatures") || "[]"); } catch { return []; }
-}
-function storeSignatures(list) {
-  try { localStorage.setItem("pdfeditor-signatures", JSON.stringify(list.slice(0, 6))); } catch {}
+// ---- stored signatures (kept by the editor on this computer, not in the browser)
+S.sigs = [];
+const sigUrl = item => `/api/signatures/${item.id}.png?t=${Math.round(item.time)}`;
+
+async function refreshSignatures() {
+  try { S.sigs = (await api("/api/signatures")).items; }
+  catch (e) { toast(e.message, true); }
+  renderSigsPage();
+  renderMine();
 }
 
-function renderSavedSignatures() {
-  const box = $("#savedSigs"), list = savedSignatures();
-  box.hidden = !list.length || sig.tab === "date";
-  box.replaceChildren(Object.assign(document.createElement("span"), { className: "muted", textContent: "Saved:" }));
-  list.forEach((url, i) => {
-    const b = el("button", "savedsig", box);
-    b.setAttribute("aria-label", "Use this saved signature");
-    const img = el("img", "", b); img.src = url; img.alt = "";
-    b.onclick = async () => {
-      const c = document.createElement("canvas");
+async function storeSignatureCanvas(canvas, name) {
+  const blob = await new Promise(r => canvas.toBlob(r, "image/png"));
+  const form = new FormData();
+  form.append("file", blob, "signature.png");
+  if (name) form.append("name", name);
+  try {
+    const item = await api("/api/signatures", { method: "POST", body: form });
+    S.sigs = [item, ...S.sigs.filter(s => s.id !== item.id)];
+    renderSigsPage();
+    renderMine();
+    return item;
+  } catch (e) { toast(e.message, true); return null; }
+}
+
+// The picture on a white backdrop (so transparent parts count as paper), at most 2000px on its long side.
+async function imageCanvas(source) {
+  const bmp = await createImageBitmap(source).catch(() => null);
+  if (!bmp) return null;
+  const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  return c;
+}
+
+// Cut out part of a photo and lift the ink off the paper. The paper's brightness is measured locally,
+// so shadows, grey paper and uneven light disappear too; dark surroundings (a table, a hand) are dropped,
+// and so are stray specks.
+function cleanSignature(src, sel, clean) {
+  const w = Math.max(1, Math.round(sel.w)), h = Math.max(1, Math.round(sel.h));
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const ctx = c.getContext("2d");
+  ctx.drawImage(src, Math.round(sel.x), Math.round(sel.y), w, h, 0, 0, w, h);
+  if (!clean) return c;
+  const img = ctx.getImageData(0, 0, w, h), d = img.data, n = w * h;
+  const L = new Float32Array(n);
+  for (let i = 0; i < n; i++) L[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+
+  // Paper brightness: brightest value in small blocks, spread out, then smoothed.
+  const f = Math.max(6, Math.round(Math.max(w, h) / 160));
+  const bw = Math.ceil(w / f), bh = Math.ceil(h / f);
+  let B = new Float32Array(bw * bh);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const j = ((y / f) | 0) * bw + ((x / f) | 0);
+    if (L[y * w + x] > B[j]) B[j] = L[y * w + x];
+  }
+  const pass = (A, r, max) => {
+    const out = new Float32Array(bw * bh);
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+      let acc = 0, cnt = 0;
+      for (let yy = Math.max(0, y - r); yy <= Math.min(bh - 1, y + r); yy++)
+        for (let xx = Math.max(0, x - r); xx <= Math.min(bw - 1, x + r); xx++) {
+          const v = A[yy * bw + xx];
+          if (max) { if (v > acc) acc = v; } else { acc += v; cnt++; }
+        }
+      out[y * bw + x] = max ? acc : acc / cnt;
+    }
+    return out;
+  };
+  B = pass(B, 2, true);
+  // Areas with no paper nearby (a table, a hand); ink touching them is the paper's edge, not a signature.
+  const nearDark = new Uint8Array(bw * bh);
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+    if (B[y * bw + x] >= 110) continue;
+    for (let yy = Math.max(0, y - 3); yy <= Math.min(bh - 1, y + 3); yy++)
+      for (let xx = Math.max(0, x - 3); xx <= Math.min(bw - 1, x + 3); xx++) nearDark[yy * bw + xx] = 1;
+  }
+  B = pass(B, 2, false);
+  const bgAt = (x, y) => {
+    const fx = Math.min(bw - 1, Math.max(0, x / f - 0.5)), fy = Math.min(bh - 1, Math.max(0, y / f - 0.5));
+    const x0 = fx | 0, y0 = fy | 0, x1 = Math.min(bw - 1, x0 + 1), y1 = Math.min(bh - 1, y0 + 1), ax = fx - x0, ay = fy - y0;
+    return (B[y0 * bw + x0] * (1 - ax) + B[y0 * bw + x1] * ax) * (1 - ay) + (B[y1 * bw + x0] * (1 - ax) + B[y1 * bw + x1] * ax) * ay;
+  };
+
+  const A = new Float32Array(n);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x, bg = Math.max(1, bgAt(x, y));
+    if (bg < 110) continue;                       // not paper
+    const t = (bg - L[i]) / bg;
+    const a = Math.min(1, Math.max(0, (t - 0.12) / 0.2));
+    if (!a) continue;
+    A[i] = a;
+    const k = 255 / bg * 0.8;
+    d[i * 4] = Math.min(255, d[i * 4] * k); d[i * 4 + 1] = Math.min(255, d[i * 4 + 1] * k); d[i * 4 + 2] = Math.min(255, d[i * 4 + 2] * k);
+  }
+
+  // Keep only real strokes: groups of solid ink big enough not to be dust or paper grain.
+  const lab = new Int32Array(n), keep = new Uint8Array(n), stack = [];
+  const minArea = Math.max(8, Math.round(n * 0.00003));
+  let id = 0;
+  for (let s = 0; s < n; s++) {
+    if (A[s] < 0.4 || lab[s]) continue;
+    id++; const members = []; stack.push(s); lab[s] = id;
+    while (stack.length) {
+      const i = stack.pop(); members.push(i);
+      const x = i % w, y = (i / w) | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx;
+        if (!lab[j] && A[j] >= 0.4) { lab[j] = id; stack.push(j); }
+      }
+    }
+    const edge = members.some(i => nearDark[(((i / w) | 0) / f | 0) * bw + ((i % w) / f | 0)]);
+    if (!edge && members.length >= minArea) for (const i of members) keep[i] = 1;
+  }
+  // Soft edges next to kept strokes stay; everything else goes.
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    let near = keep[i];
+    for (let dy = -2; dy <= 2 && !near; dy++) for (let dx = -2; dx <= 2 && !near; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx >= 0 && yy >= 0 && xx < w && yy < h && keep[yy * w + xx]) near = 1;
+    }
+    d[i * 4 + 3] = near ? Math.round(A[i] * 255) : 0;
+  }
+  ctx.putImageData(img, 0, 0);
+  const out = trimmed(c);
+  if (!out) return null;
+  const k = Math.min(1, 1200 / out.width, 400 / out.height);
+  if (k === 1) return out;
+  const s = document.createElement("canvas");
+  s.width = Math.round(out.width * k); s.height = Math.round(out.height * k);
+  s.getContext("2d").drawImage(out, 0, 0, s.width, s.height);
+  return s;
+}
+
+// Lets the person mark where the signature is on the photo. Resolves to the finished canvas, or null if cancelled.
+function cropSignature(src, clean) {
+  const d = $("#cropDialog"), view = $("#cropCanvas"), prev = $("#cropPreview");
+  let img = src, sel, scale = 1, drag = null, result = null, timer = 0;
+  $("#cropClean").checked = clean;
+  const layout = () => {
+    const maxW = Math.min(780, window.innerWidth * 0.9 || 780), maxH = Math.max(200, Math.min(420, window.innerHeight * 0.45 || 420));
+    scale = Math.min(maxW / img.width, maxH / img.height, 1);
+    view.width = Math.round(img.width * scale); view.height = Math.round(img.height * scale);
+  };
+  const whole = () => { sel = { x: 0, y: 0, w: img.width, h: img.height }; };
+  const draw = () => {
+    const ctx = view.getContext("2d");
+    ctx.drawImage(img, 0, 0, view.width, view.height);
+    const r = { x: sel.x * scale, y: sel.y * scale, w: sel.w * scale, h: sel.h * scale };
+    ctx.fillStyle = "rgba(0,0,0,.55)";
+    ctx.fillRect(0, 0, view.width, r.y);
+    ctx.fillRect(0, r.y + r.h, view.width, view.height - r.y - r.h);
+    ctx.fillRect(0, r.y, r.x, r.h);
+    ctx.fillRect(r.x + r.w, r.y, view.width - r.x - r.w, r.h);
+    ctx.strokeStyle = "#3b82f6"; ctx.lineWidth = 2; ctx.strokeRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+    ctx.fillStyle = "#fff";
+    for (const [cx, cy] of [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]]) {
+      ctx.fillRect(cx - 5, cy - 5, 10, 10); ctx.strokeRect(cx - 5, cy - 5, 10, 10);
+    }
+  };
+  const preview = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      result = cleanSignature(img, sel, $("#cropClean").checked);
+      const ctx = prev.getContext("2d");
+      ctx.clearRect(0, 0, prev.width, prev.height);
+      $("#cropOk").disabled = !result;
+      if (!result) {
+        ctx.fillStyle = "#6b7280"; ctx.font = "16px system-ui, sans-serif"; ctx.textAlign = "center";
+        ctx.fillText("No signature found in the box.", prev.width / 2, prev.height / 2 - 10);
+        ctx.fillText("Try a bigger box, or untick Remove paper background.", prev.width / 2, prev.height / 2 + 14);
+        return;
+      }
+      const s = Math.min((prev.width - 24) / result.width, (prev.height - 24) / result.height, 2);
+      ctx.drawImage(result, (prev.width - result.width * s) / 2, (prev.height - result.height * s) / 2, result.width * s, result.height * s);
+    }, 60);
+  };
+  const at = e => {
+    const r = view.getBoundingClientRect();
+    return { x: Math.min(img.width, Math.max(0, (e.clientX - r.left) * view.width / r.width / scale)),
+             y: Math.min(img.height, Math.max(0, (e.clientY - r.top) * view.height / r.height / scale)) };
+  };
+  view.onpointerdown = e => {
+    view.setPointerCapture(e.pointerId);
+    const p = at(e), near = 12 / scale;
+    const corners = [[sel.x, sel.y], [sel.x + sel.w, sel.y], [sel.x, sel.y + sel.h], [sel.x + sel.w, sel.y + sel.h]];
+    const ci = corners.findIndex(([cx, cy]) => Math.abs(cx - p.x) < near && Math.abs(cy - p.y) < near);
+    const full = sel.w >= img.width - 1 && sel.h >= img.height - 1;
+    if (ci >= 0 && !full) drag = { kind: "corner", fixed: corners[3 - ci] };
+    else if (!full && p.x > sel.x && p.x < sel.x + sel.w && p.y > sel.y && p.y < sel.y + sel.h) drag = { kind: "move", from: p, start: { ...sel } };
+    else drag = { kind: "corner", fixed: [p.x, p.y] };
+  };
+  view.onpointermove = e => {
+    if (!drag) {
+      const p = at(e), inside = p.x > sel.x && p.x < sel.x + sel.w && p.y > sel.y && p.y < sel.y + sel.h;
+      view.style.cursor = inside && !(sel.w >= img.width - 1 && sel.h >= img.height - 1) ? "move" : "crosshair";
+      return;
+    }
+    const p = at(e);
+    if (drag.kind === "move") {
+      sel.x = Math.min(img.width - sel.w, Math.max(0, drag.start.x + p.x - drag.from.x));
+      sel.y = Math.min(img.height - sel.h, Math.max(0, drag.start.y + p.y - drag.from.y));
+    } else {
+      const [fx, fy] = drag.fixed;
+      sel = { x: Math.min(fx, p.x), y: Math.min(fy, p.y), w: Math.max(1, Math.abs(p.x - fx)), h: Math.max(1, Math.abs(p.y - fy)) };
+    }
+    draw();
+  };
+  view.onpointerup = view.onpointercancel = () => {
+    if (!drag) return;
+    drag = null;
+    if (sel.w * scale < 8 || sel.h * scale < 8) whole();
+    draw(); preview();
+  };
+  $("#cropRotate").onclick = () => {
+    const r = document.createElement("canvas");
+    r.width = img.height; r.height = img.width;
+    const ctx = r.getContext("2d");
+    ctx.translate(r.width, 0); ctx.rotate(Math.PI / 2); ctx.drawImage(img, 0, 0);
+    img = r; layout(); whole(); draw(); preview();
+  };
+  $("#cropAll").onclick = () => { whole(); draw(); preview(); };
+  $("#cropClean").onchange = preview;
+  layout(); whole(); draw(); preview();
+  return new Promise(resolve => {
+    const finish = value => { d.onclose = null; clearTimeout(timer); d.close(); resolve(value); };
+    $("#cropOk").onclick = () => {
+      result = cleanSignature(img, sel, $("#cropClean").checked);
+      if (result) finish(result);
+    };
+    $("#cropCancel").onclick = () => finish(null);
+    d.onclose = () => { d.onclose = null; clearTimeout(timer); resolve(null); };
+    d.showModal();
+  });
+}
+
+// A photo or scan of a signature: the person marks the signature, then the paper is removed.
+// Returns the canvas, null if the file isn't an image, or "cancel".
+async function signatureFromFile(file, clean) {
+  const src = await imageCanvas(file);
+  if (!src) return null;
+  return (await cropSignature(src, clean)) || "cancel";
+}
+
+async function storeSignatureFile(file) {
+  const canvas = await signatureFromFile(file, $("#sigsClean").checked);
+  if (canvas === "cancel") return;
+  if (!canvas) { toast(`${file.name} can't be opened as an image. Please use JPG, PNG or WebP.`, true); return; }
+  const name = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+  if (await storeSignatureCanvas(canvas, name)) toast(`Stored "${name || "Signature"}". It's ready under Sign when you edit a PDF.`);
+}
+
+// Re-crop a stored signature: the new version replaces the old one.
+async function recropSignature(item) {
+  const blob = await fetch(sigUrl(item)).then(r => r.ok ? r.blob() : null).catch(() => null);
+  const src = blob && await imageCanvas(blob);
+  if (!src) { toast("That signature couldn't be opened.", true); return; }
+  const canvas = await cropSignature(src, true);
+  if (!canvas) return;
+  const fresh = await storeSignatureCanvas(canvas, item.name);
+  if (!fresh) return;
+  await api(`/api/signatures/${item.id}`, { method: "DELETE" }).catch(() => {});
+  S.sigs = S.sigs.filter(s => s.id !== item.id);
+  renderSigsPage(); renderMine();
+  toast(`Updated "${item.name}".`);
+}
+
+function renderSigsPage() {
+  $("#sigsEmpty").hidden = !!S.sigs.length;
+  $("#sigsGrid").replaceChildren(...S.sigs.map(item => {
+    const card = el("article", "card");
+    const img = el("img", "cardthumb", card);
+    img.src = sigUrl(item); img.alt = `Signature: ${item.name}`;
+    const info = el("span", "cardinfo", card);
+    el("b", "", info).textContent = item.name;
+    el("span", "", info).textContent = `Added ${whenLabel(item.time)}`;
+    const actions = el("div", "cardactions", card);
+    const act = (label, fn, cls) => { const b = el("button", cls || "", actions); b.textContent = label; b.onclick = fn; };
+    act("Crop", () => recropSignature(item));
+    act("Rename", async () => {
+      const name = await ask({ title: "Rename this signature", value: item.name, ok: "Rename" });
+      if (name === null) return;
+      const res = await withBusy("Renaming…", () => api(`/api/signatures/${item.id}/rename`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+      }));
+      if (res) refreshSignatures();
+    });
+    act("Delete", async () => {
+      const sure = await ask({ title: `Delete "${item.name}"?`, text: "It is removed from My signatures. PDFs you already signed keep it.", ok: "Delete", destructive: true });
+      if (sure === null) return;
+      if (await withBusy("Deleting…", () => api(`/api/signatures/${item.id}`, { method: "DELETE" }))) refreshSignatures();
+    }, "danger");
+    return card;
+  }));
+}
+
+function renderMine() {
+  $("#mineEmpty").hidden = !!S.sigs.length;
+  $("#mineGrid").replaceChildren(...S.sigs.map(item => {
+    const b = document.createElement("button");
+    b.className = "minesig";
+    b.setAttribute("role", "listitem");
+    b.setAttribute("aria-label", `Place ${item.name}`);
+    const img = el("img", "", b); img.src = sigUrl(item); img.alt = "";
+    el("span", "", b).textContent = item.name;
+    b.onclick = () => placeStored(item);
+    return b;
+  }));
+}
+
+async function placeStored(item) {
+  const blob = await withBusy("Loading signature…", async () => {
+    const res = await fetch(sigUrl(item));
+    if (!res.ok) throw new Error("That signature could not be loaded.");
+    return res.blob();
+  });
+  if (!blob) return;
+  const ratio = item.w / item.h;
+  let h = 42, w = h * ratio;
+  if (w > 200) { w = 200; h = w / ratio; }
+  $("#signDialog").close();
+  setTool("place");
+  S.stamp = { kind: "image", blob, w, h };
+  toast("Click on the page where the signature should go.");
+}
+
+// Signatures remembered by an earlier version lived in the browser; move them into My signatures once.
+async function moveBrowserSignatures() {
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem("pdfeditor-signatures") || "[]"); } catch { return; }
+  if (!list.length) return;
+  for (const url of list) {
+    try {
       const bmp = await createImageBitmap(await (await fetch(url)).blob());
+      const c = document.createElement("canvas");
       c.width = bmp.width; c.height = bmp.height;
       c.getContext("2d").drawImage(bmp, 0, 0);
-      useSignature(c, false);
-    };
-    const rm = el("span", "rm", b);
-    rm.innerHTML = icon("x"); rm.setAttribute("role", "button"); rm.setAttribute("aria-label", "Forget this signature"); rm.tabIndex = 0;
-    rm.onclick = ev => { ev.stopPropagation(); const l = savedSignatures(); l.splice(i, 1); storeSignatures(l); renderSavedSignatures(); };
-  });
+      await storeSignatureCanvas(c);
+    } catch { /* an unreadable entry is simply dropped */ }
+  }
+  try { localStorage.removeItem("pdfeditor-signatures"); } catch {}
 }
 
 function showSignTab(tab) {
   sig.tab = tab;
   $$("[data-stab]").forEach(b => b.setAttribute("aria-selected", b.dataset.stab === tab ? "true" : "false"));
   $$("[data-spane]").forEach(p => { p.hidden = p.dataset.spane !== tab; });
-  $("#sigColourRow").hidden = tab === "date" || tab === "upload";
-  $("#sigRememberRow").hidden = tab === "date";
-  $("#sigPlace").textContent = tab === "date" ? "Place date on page" : "Place on page";
-  renderSavedSignatures();
+  $("#sigColourRow").hidden = tab === "date" || tab === "upload" || tab === "mine";
+  $("#sigRememberRow").hidden = tab === "date" || tab === "mine" || sig.storeOnly;
+  $("#sigPlace").hidden = tab === "mine";
+  $("#sigPlace").textContent = sig.storeOnly ? "Save signature" : tab === "date" ? "Place date on page" : "Place on page";
+  if (tab === "mine") renderMine();
   if (tab === "type") { renderFonts(); $("#sigName").focus(); }
 }
 
@@ -1740,12 +2178,25 @@ function renderDates() {
   }));
 }
 
-function openSign(tab = "draw") {
+function openSign(tab) {
   if (S.view !== "editor" || !S.doc) return;
   commitEditor();
   closeOrganizer();
   renderDates();
-  showSignTab(tab);
+  sig.storeOnly = false;
+  $$('[data-stab="mine"], [data-stab="date"], [data-stab="upload"]').forEach(b => { b.hidden = false; });
+  $("#signTitle").textContent = "Sign";
+  showSignTab(tab || (S.sigs.length ? "mine" : "draw"));
+  $("#signDialog").showModal();
+  refreshSignatures(); // pick up signatures added in another tab
+}
+
+// From the Signatures page: draw or type one and keep it, without placing it anywhere.
+function openSignToStore() {
+  sig.storeOnly = true;
+  $$('[data-stab="mine"], [data-stab="date"], [data-stab="upload"]').forEach(b => { b.hidden = true; });
+  $("#signTitle").textContent = "Draw a signature to keep";
+  showSignTab("draw");
   $("#signDialog").showModal();
 }
 
@@ -1782,10 +2233,7 @@ async function useSignature(canvas, remember) {
   const ratio = canvas.width / canvas.height;
   let h = 42, w = h * ratio;
   if (w > 200) { w = 200; h = w / ratio; }
-  if (remember) {
-    const url = canvas.toDataURL("image/png"), list = savedSignatures().filter(u => u !== url);
-    storeSignatures([url, ...list]);
-  }
+  if (remember) await storeSignatureCanvas(canvas);
   const blob = await new Promise(r => canvas.toBlob(r, "image/png"));
   $("#signDialog").close();
   setTool("place");
@@ -1817,6 +2265,7 @@ async function placeStamp(p, pt) {
 }
 
 async function placeFromDialog() {
+  if (sig.tab === "mine") return;
   if (sig.tab === "date") {
     S.stamp = null;
     $("#signDialog").close();
@@ -1829,6 +2278,11 @@ async function placeFromDialog() {
     : sig.tab === "type" ? typedSignature() : sig.upload;
   if (!canvas) {
     toast(sig.tab === "draw" ? "Draw your signature in the box first." : sig.tab === "type" ? "Type your name or initials first." : "Choose an image first.", true);
+    return;
+  }
+  if (sig.storeOnly) {
+    const item = await storeSignatureCanvas(canvas, sig.tab === "type" ? $("#sigName").value.trim() : "");
+    if (item) { $("#signDialog").close(); toast(`Stored "${item.name}".`); }
     return;
   }
   useSignature(canvas, remember);
@@ -1859,23 +2313,10 @@ async function placeFromDialog() {
 })();
 
 async function loadUploadedSignature(file) {
-  const bmp = await createImageBitmap(file).catch(() => null);
-  if (!bmp) { toast("That image can't be opened. Please use JPG, PNG or WebP.", true); return; }
-  const k = Math.min(1, 1200 / bmp.width, 600 / bmp.height);
-  const c = document.createElement("canvas");
-  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-  const ctx = c.getContext("2d");
-  ctx.drawImage(bmp, 0, 0, c.width, c.height);
-  if ($("#sigClean").checked) {
-    const img = ctx.getImageData(0, 0, c.width, c.height), d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const light = (d[i] + d[i + 1] + d[i + 2]) / 3;
-      if (light > 225) d[i + 3] = 0;
-      else if (light > 180) d[i + 3] = Math.round(d[i + 3] * (225 - light) / 45);
-    }
-    ctx.putImageData(img, 0, 0);
-  }
-  sig.upload = trimmed(c) || c;
+  const canvas = await signatureFromFile(file, $("#sigClean").checked);
+  if (canvas === "cancel") return;
+  if (!canvas) { toast("That image can't be opened. Please use JPG, PNG or WebP.", true); return; }
+  sig.upload = canvas;
   sig.uploadFile = file;
   const prev = $("#sigUpload"), pctx = prev.getContext("2d");
   pctx.clearRect(0, 0, prev.width, prev.height);
@@ -1885,7 +2326,18 @@ async function loadUploadedSignature(file) {
   $("#sigPick").lastChild.textContent = "Choose another image";
 }
 
-$("#signBtn").onclick = () => openSign("draw");
+$("#signBtn").onclick = () => openSign();
+$("#mineManage").onclick = () => { $("#signDialog").close(); goTo("sigs"); };
+$("#sigsUpload").onclick = () => $("#fileSigStore").click();
+$("#sigsDraw").onclick = openSignToStore;
+$("#fileSigStore").onchange = async e => {
+  const files = [...e.target.files]; e.target.value = "";
+  if (S.view !== "sigs") await goTo("sigs");
+  for (const f of files) await storeSignatureFile(f);
+};
+$("#signDialog").addEventListener("close", () => {
+  if (sig.storeOnly) { sig.storeOnly = false; $$("[data-stab]").forEach(b => { b.hidden = false; }); }
+});
 $$("[data-stab]").forEach(b => { b.onclick = () => showSignTab(b.dataset.stab); });
 $$("[data-penw]").forEach(b => { b.onclick = () => { sig.width = +b.dataset.penw; $$("[data-penw]").forEach(x => x.classList.toggle("on", x === b)); }; });
 $$("[data-pen]").forEach(b => { b.onclick = () => { sig.pen = b.dataset.pen; $$("[data-pen]").forEach(x => x.classList.toggle("on", x === b)); if (sig.tab === "type") renderFonts(); }; });
@@ -2052,6 +2504,8 @@ $("#orgExtract").onclick = () => downloadFrom(`/api/export?${docParam()}&pages=$
 $("#orgSplit").onclick = () => downloadFrom(`/api/export?${docParam()}&pages=${selected().join(",")}&split=1`);
 $("#orgAdd").onclick = () => { if (S.view === "editor" && S.doc) $("#fileMerge").click(); };
 $("#fileMerge").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) mergeFile(f); };
+
+moveBrowserSignatures().then(refreshSignatures);
 
 // Coming back to the page keeps whatever PDFs are still open.
 showView("home");

@@ -37,8 +37,9 @@ Then open http://localhost:8765. Saved PDFs are kept in the `pdf-editor-data` vo
 | Rotate, insert or delete pages | Hover over a thumbnail on the left, or use **Pages**. |
 | Organise pages | **Pages** shows every page. Drag to reorder; select pages to rotate, duplicate, delete, **Extract** (one new PDF) or **Split** (one PDF per page, in a zip). **Add PDF** merges another PDF in. |
 | Find and replace | **Find** or Ctrl+F. Type a word to highlight every match, then **Replace this one** or **Replace all**. |
-| Sign | **Sign**: draw, type or upload a signature, or add today's date, then click on the page. Signatures can be remembered on this computer. |
-| Get the file | **Download** puts `yourfile_edited.pdf` in your Downloads folder. Choose **Compressed** for the smallest file. Your original is not changed. |
+| Keep your signature | **Signatures** (left rail): **Upload signature** with a photo or scan of your handwritten signature, or **Draw one**. Drag a box around the signature on the photo; the paper, shadows and surroundings are removed for you. **Crop** a stored one again, rename or delete it there. |
+| Sign | **Sign**: pick one of **My signatures**, or draw, type or upload one, or add today's date, then click on the page. Drag or resize it afterwards. |
+| Get the file | **Download** saves it under the name shown in its tab (double-click the tab or press F2 to change it). Choose **Compressed** for the smallest file. Your original is not changed. |
 | Edit a locked PDF | Open it and enter its password once. The edited copy opens without one. |
 | Keep a PDF to edit later | Click **Save**. It appears under **Saved PDFs**, where you can open, rename, download or delete it. |
 | Edit several PDFs at once | Each PDF opens in its own tab. Use **+**, or choose or drop several files. Drag tabs to reorder them. |

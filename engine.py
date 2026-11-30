@@ -372,14 +372,22 @@ class Document:
     def info(self) -> dict:
         return {
             "name": self.name,
-            "pages": [{"w": p.rect.width, "h": p.rect.height, "rev": self.revs[p.number]}
-                      for p in self.doc],
+            "pages": [{"w": p.rect.width, "h": p.rect.height, "rev": self.revs[p.number],
+                       "scan": self._is_scan(p)} for p in self.doc],
             "canUndo": bool(self.undo_stack),
             "canRedo": bool(self.redo_stack),
             "fonts": [f for f in EDITOR_FONTS if _norm(f) in FONTS.families] or ["Arial"],
             "signed": self.has_signature,
             "unlocked": self.unlocked,
         }
+
+    def _is_scan(self, page) -> bool:
+        """A page that is only a picture: no text at all (not even an invisible OCR layer), but an image."""
+        key = (page.number, self.revs[page.number])
+        cache = self.__dict__.setdefault("_scan_cache", {})
+        if key not in cache:
+            cache[key] = not page.get_text("text").strip() and bool(page.get_images())
+        return cache[key]
 
     def _snapshot(self) -> str:
         self.counter += 1
@@ -1184,13 +1192,69 @@ class Document:
             self._rewrite_para(page, paras[para_id], runs, align, dx, dy)
         return self.run(op, index)
 
+    def _ink_extent(self, page, rect, para):
+        """The real width of a scanned line. Recognised boxes can be narrower than the printed
+        letters (a wide font), which left the end of the old words showing after an edit.
+        Grows sideways over ink, but never across a table border, a wide gap or other text."""
+        h = rect.height
+        if h <= 0 or rect.width <= 0:
+            return rect
+        left_stop, right_stop = page.rect.x0, page.rect.x1
+        for q in self.layout(page.number)["paras"]:
+            if q is para or q["y1"] <= rect.y0 + h * 0.2 or q["y0"] >= rect.y1 - h * 0.2:
+                continue
+            if q["x1"] <= rect.x0:
+                left_stop = max(left_stop, q["x1"])
+            elif q["x0"] >= rect.x1:
+                right_stop = min(right_stop, q["x0"])
+        # The middle of the line only, so table rules above and below are not mistaken for letters.
+        band = fitz.Rect(max(left_stop, rect.x0 - 4 * h), rect.y0 + h * 0.25,
+                         min(right_stop, rect.x1 + 8 * h), rect.y1 - h * 0.25)
+        if band.is_empty or band.height < 1:
+            return rect
+        zoom = 4
+        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=band, colorspace=fitz.csGRAY, alpha=False)
+        w, rows, stride, s = pix.width, pix.height, pix.stride, pix.samples
+        if not w or not rows:
+            return rect
+        threshold = 140  # dark print only, not a light watermark or paper texture
+        ink = [sum(s[y * stride + x] < threshold for y in range(rows)) for x in range(w)]
+        col = lambda x_pt: max(0, min(w - 1, int((x_pt - band.x0) * zoom)))
+        # A vertical border runs well above and below the letters; a tall letter stroke does not.
+        tall = fitz.Rect(band.x0, max(page.rect.y0, rect.y0 - h * 0.35), band.x1, min(page.rect.y1, rect.y1 + h * 0.35))
+        tpix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=tall, colorspace=fitz.csGRAY, alpha=False)
+        trows, tstride, ts = tpix.height, tpix.stride, tpix.samples
+        tw = min(w, tpix.width)
+        rule = [x < tw and sum(ts[y * tstride + x] < threshold for y in range(trows)) >= trows * 0.92
+                for x in range(w)]
+        is_rule = lambda x: rule[x]
+        gap = max(4, int(h * 0.9 * zoom))
+        lo, hi = col(rect.x0), col(rect.x1)
+        last = hi
+        for x in range(hi + 1, w):
+            if is_rule(x) or x - last > gap:
+                break
+            if ink[x]:
+                last = x
+        right = last
+        last = lo
+        for x in range(lo - 1, -1, -1):
+            if is_rule(x) or last - x > gap:
+                break
+            if ink[x]:
+                last = x
+        left = last
+        return fitz.Rect(min(rect.x0, band.x0 + left / zoom), rect.y0,
+                         max(rect.x1, band.x0 + (right + 1) / zoom), rect.y1)
+
     def _rewrite_para(self, page, p, runs, align=None, dx=0.0, dy=0.0):
         if True:
             rect = fitz.Rect(p["x0"], p["y0"], p["x1"], p["y1"])
             if p["raster"]:
                 # Text inside a scan is pixels: erase them, then write real text.
+                ink = self._ink_extent(page, rect, p)
                 self._remove_chars(page, p["_chars"])
-                self._erase_region(page, rect + (-1, -1, 1, 1))
+                self._erase_region(page, ink + (-1, -1, 1, 1))
             else:
                 self._remove_chars(page, p["_chars"])
             cleaned = [dict(r, size=float(r.get("size") or 11)) for r in runs]

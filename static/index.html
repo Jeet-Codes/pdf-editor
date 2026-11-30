@@ -58,6 +58,7 @@
   <div class="logo" aria-hidden="true"><svg class="ic"><use href="#i-file"/></svg></div>
   <button id="homeBtn" class="navbtn"><svg class="ic"><use href="#i-home"/></svg><span>Home</span></button>
   <button id="savedBtn" class="navbtn"><svg class="ic"><use href="#i-bookmark"/></svg><span>Saved PDFs</span></button>
+  <button id="sigsBtn" class="navbtn"><svg class="ic"><use href="#i-sign"/></svg><span>Signatures</span></button>
   <span class="grow"></span>
   <button id="paletteBtn" class="navbtn" data-tip="Find any action" data-key="Ctrl+K" aria-label="Find any action"><svg class="ic"><use href="#i-search"/></svg><span>Find</span></button>
   <button id="themeBtn" class="navbtn" data-tip="Light or dark" aria-label="Switch between light and dark"><svg class="ic"><use id="themeIcon" href="#i-moon"/></svg><span id="themeLabel">Dark</span></button>
@@ -99,13 +100,21 @@
 
   <main id="workspace" hidden>
     <nav id="thumbs" aria-label="Pages"></nav>
-    <section id="scroller"><div id="pages"></div></section>
+    <section id="scroller">
+      <div id="scanbar" role="status" hidden>
+        <svg class="ic" aria-hidden="true"><use href="#i-scan"/></svg>
+        <div><b id="scanTitle">This PDF is a scan</b><span>Its words are part of a picture. Make them editable, then click any text to change it.</span></div>
+        <button id="scanAll" class="primary">Make text editable</button>
+        <button id="scanClose" class="ghost icon" aria-label="Hide this message"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div id="pages"></div>
+    </section>
 
     <aside id="panel" aria-label="Details">
       <div id="docinfo">
         <h3>Document</h3>
         <dl>
-          <dt>Name</dt><dd id="dName"></dd>
+          <dt>Name</dt><dd><button id="dName" class="namebtn" data-tip="Rename this PDF"></button></dd>
           <dt>Pages</dt><dd id="dPages"></dd>
           <dt>This page</dt><dd id="dSize"></dd>
           <dt>Status</dt><dd id="dSaved"></dd>
@@ -119,6 +128,7 @@
           <li><span>Select area</span><kbd>S</kbd></li>
           <li><span>Erase area</span><kbd>E</kbd></li>
           <li><span>Find and replace</span><kbd>Ctrl+F</kbd></li>
+          <li><span>Rename this PDF</span><kbd>F2</kbd></li>
           <li><span>Undo</span><kbd>Ctrl+Z</kbd></li>
           <li><span>Redo</span><kbd>Ctrl+Y</kbd></li>
           <li><span>Save</span><kbd>Ctrl+S</kbd></li>
@@ -297,12 +307,33 @@
       <p id="savedNoMatch" class="muted" hidden>No saved PDFs match that name.</p>
     </div>
   </section>
+
+  <section id="sigs" class="view" hidden>
+    <div class="viewinner">
+      <div class="sectionhead">
+        <h1>My signatures</h1>
+        <div class="sigsactions">
+          <label class="check"><input id="sigsClean" type="checkbox" checked> Remove white background</label>
+          <button id="sigsDraw" class="ghost outline"><svg class="ic"><use href="#i-pencil"/></svg>Draw one</button>
+          <button id="sigsUpload" class="primary"><svg class="ic"><use href="#i-upload"/></svg>Upload signature</button>
+        </div>
+      </div>
+      <p class="muted sigsintro">Upload a photo or scan of your handwritten signature. It's kept on this computer, and appears under <b>Sign</b> whenever you edit a PDF. You can also drop an image here.</p>
+      <div id="sigsGrid" class="grid sigsgrid"></div>
+      <div id="sigsEmpty" class="empty" hidden>
+        <div class="dropicon" aria-hidden="true"><svg class="ic"><use href="#i-sign"/></svg></div>
+        <h2>No signatures yet</h2>
+        <p>Sign on plain white paper, take a photo or scan it, then click <b>Upload signature</b>. The white background is removed for you.</p>
+      </div>
+    </div>
+  </section>
 </div>
 
 <input id="filePdf" type="file" accept="application/pdf,.pdf" multiple hidden>
 <input id="fileImg" type="file" accept="image/*" hidden>
 <input id="fileMerge" type="file" accept="application/pdf,.pdf" hidden>
 <input id="fileSign" type="file" accept="image/*" hidden>
+<input id="fileSigStore" type="file" accept="image/*" multiple hidden>
 <div id="busy" role="status" hidden><span class="spin"></span><span id="busyText">Working…</span></div>
 <div id="toasts" aria-live="polite"></div>
 <div id="tip" role="tooltip" hidden></div>
@@ -336,12 +367,19 @@
 <dialog id="signDialog" aria-labelledby="signTitle">
   <h2 id="signTitle">Sign</h2>
   <div class="stabs" role="tablist">
+    <button role="tab" data-stab="mine" aria-selected="false"><svg class="ic"><use href="#i-sign"/></svg>My signatures</button>
     <button role="tab" data-stab="draw" aria-selected="true">Draw</button>
     <button role="tab" data-stab="type" aria-selected="false">Type</button>
     <button role="tab" data-stab="upload" aria-selected="false">Upload</button>
     <button role="tab" data-stab="date" aria-selected="false"><svg class="ic"><use href="#i-calendar"/></svg>Date</button>
   </div>
-  <div id="savedSigs" class="savedsigs" hidden><span class="muted">Saved:</span></div>
+  <div data-spane="mine" hidden>
+    <div id="mineGrid" class="minegrid" role="list"></div>
+    <div id="mineEmpty" class="mineempty" hidden>
+      <p>No stored signatures yet. Upload your handwritten signature under <b>Upload</b>, or draw one, and tick <b>Keep in My signatures</b>.</p>
+    </div>
+    <button id="mineManage" class="ghost">Manage signatures</button>
+  </div>
   <div data-spane="draw">
     <canvas id="sigCanvas" class="sigpad" width="1040" height="300" aria-label="Draw your signature here"></canvas>
     <div class="sigopts">
@@ -371,11 +409,28 @@
     <button class="pen on" data-pen="#111827" aria-label="Black" style="--pen:#111827"></button>
     <button class="pen" data-pen="#1d4ed8" aria-label="Blue" style="--pen:#1d4ed8"></button>
     <span class="grow"></span>
-    <label class="check" id="sigRememberRow"><input id="sigRemember" type="checkbox" checked> Remember on this computer</label>
+    <label class="check" id="sigRememberRow"><input id="sigRemember" type="checkbox" checked> Keep in My signatures</label>
   </div>
   <div class="row">
     <button id="sigPlace" class="primary">Place on page</button>
     <button id="sigCancel" class="ghost outline">Cancel</button>
+  </div>
+</dialog>
+
+<dialog id="cropDialog" aria-labelledby="cropTitle">
+  <h2 id="cropTitle">Select your signature</h2>
+  <p class="muted">Drag a box around just your signature. Everything outside the box is left out.</p>
+  <div class="cropstage"><canvas id="cropCanvas" aria-label="Your photo. Drag a box around the signature."></canvas></div>
+  <div class="cropopts">
+    <button id="cropRotate" class="ghost outline"><svg class="ic"><use href="#i-rotate"/></svg>Rotate</button>
+    <button id="cropAll" class="ghost outline">Whole image</button>
+    <span class="grow"></span>
+    <label class="check"><input id="cropClean" type="checkbox" checked> Remove paper background</label>
+  </div>
+  <div class="cropresult"><span class="muted">Result</span><canvas id="cropPreview" width="560" height="150" aria-label="How the signature will look"></canvas></div>
+  <div class="row">
+    <button id="cropOk" class="primary"><svg class="ic"><use href="#i-check"/></svg>Use signature</button>
+    <button id="cropCancel" class="ghost outline">Cancel</button>
   </div>
 </dialog>
 
