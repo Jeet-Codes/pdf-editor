@@ -35,6 +35,9 @@ docs: dict[str, Document] = {}  # every open tab
 LIBRARY_DIR = (os.path.join(os.environ["PDF_EDITOR_DATA"], "recent") if os.environ.get("PDF_EDITOR_DATA")
                else os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "PDF Editor", "recent"))
 RECENT_LIMIT = 12  # PDFs the user chose to save are never removed automatically
+# Handwritten signatures the user keeps for signing, next to the PDF library.
+SIGNATURE_DIR = os.path.join(os.path.dirname(LIBRARY_DIR), "signatures")
+SIGNATURE_LIMIT = 50
 
 
 # ------------------------------------------------------------------ library
@@ -101,7 +104,7 @@ def open_tab_for(item_id):
 
 def download_name(name):
     stem = os.path.splitext(name)[0]
-    return f"{stem}.pdf" if stem.endswith("_edited") else f"{stem}_edited.pdf"
+    return f"{stem}.pdf"  # exactly the name shown in the tab; rename the tab to change it
 
 
 # ---------------------------------------------------------------- requests
@@ -223,13 +226,34 @@ def open_library_item(item_id):
         return add_tab(doc)
 
 
+def clean_name(raw):
+    """A safe file name: no characters Windows forbids, and always ending in .pdf."""
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", str(raw or "")).strip().rstrip(".")[:200]
+    if name.lower().endswith(".pdf"):
+        name = name[:-4].rstrip()
+    if not name:
+        raise EditError("Please enter a name.")
+    return name + ".pdf"
+
+
+@app.post("/api/rename")
+def rename_tab():
+    name = clean_name(request.get_json(force=True).get("name"))
+    with lock:
+        doc = need_doc()
+        doc.name = name
+        if doc.recent_id:
+            try:
+                meta, _ = library_item(doc.recent_id)
+                write_meta(doc.recent_id, meta | {"name": name})
+            except EditError:
+                pass  # not kept yet: the name is used when it is
+        return state()
+
+
 @app.post("/api/library/<item_id>/rename")
 def rename_library_item(item_id):
-    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", str(request.get_json(force=True).get("name", ""))).strip()[:200]
-    if not os.path.splitext(name)[0]:
-        raise EditError("Please enter a name.")
-    if not name.lower().endswith(".pdf"):
-        name += ".pdf"
+    name = clean_name(request.get_json(force=True).get("name"))
     with lock:
         meta, _ = library_item(item_id)
         write_meta(item_id, meta | {"name": name})
@@ -237,6 +261,111 @@ def rename_library_item(item_id):
         if tab:
             docs[tab].name = name
         return jsonify(name=name, openTab=tab)
+
+
+# ---- stored signatures
+def signature_items():
+    items = []
+    if os.path.isdir(SIGNATURE_DIR):
+        for entry in os.listdir(SIGNATURE_DIR):
+            sid = entry[:-5]
+            if entry.endswith(".json") and os.path.exists(os.path.join(SIGNATURE_DIR, sid + ".png")):
+                try:
+                    with open(os.path.join(SIGNATURE_DIR, entry), encoding="utf-8") as f:
+                        items.append(json.load(f) | {"id": sid})
+                except (OSError, ValueError):
+                    continue
+    return sorted(items, key=lambda i: i.get("time", 0), reverse=True)
+
+
+def signature_path(sid, ext):
+    if not re.fullmatch(r"[0-9a-f]{32}", sid or ""):
+        raise EditError("That signature could not be found.")
+    path = os.path.join(SIGNATURE_DIR, sid + ext)
+    if not os.path.exists(path):
+        raise EditError("That signature could not be found.")
+    return path
+
+
+def clean_label(raw, default):
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", str(raw or "")).strip()[:80]
+    return name or default
+
+
+def write_signature_meta(sid, meta):
+    tmp = os.path.join(SIGNATURE_DIR, sid + ".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+    os.replace(tmp, os.path.join(SIGNATURE_DIR, sid + ".json"))
+
+
+@app.get("/api/signatures")
+def list_signatures():
+    with lock:
+        return jsonify(items=signature_items())
+
+
+@app.get("/api/signatures/<sid>.png")
+def signature_png(sid):
+    with open(signature_path(sid, ".png"), "rb") as f:  # read fully, so the file can be deleted at any time
+        data = f.read()
+    resp = send_file(io.BytesIO(data), mimetype="image/png")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.post("/api/signatures")
+def add_signature():
+    upload = request.files.get("file")
+    if not upload:
+        raise EditError("No image received.")
+    data = upload.read()
+    if len(data) > 8 * 1024 * 1024:
+        raise EditError("That image is too large. Please use one under 8 MB.")
+    try:
+        pix = fitz.Pixmap(data)  # also proves it really is an image
+        if pix.width * pix.height > 12_000_000:
+            raise EditError("That image is too large. Please use a smaller photo.")
+        png = pix.tobytes("png")
+    except EditError:
+        raise
+    except Exception as exc:
+        raise EditError("That image can't be opened. Please use JPG, PNG or WebP.") from exc
+    with lock:
+        items = signature_items()
+        if len(items) >= SIGNATURE_LIMIT:
+            raise EditError(f"You can keep up to {SIGNATURE_LIMIT} signatures. Delete one first.")
+        os.makedirs(SIGNATURE_DIR, exist_ok=True)
+        sid = uuid.uuid4().hex
+        meta = {"name": clean_label(request.form.get("name"), f"Signature {len(items) + 1}"),
+                "time": time.time(), "w": pix.width, "h": pix.height}
+        with open(os.path.join(SIGNATURE_DIR, sid + ".png"), "wb") as f:
+            f.write(png)
+        write_signature_meta(sid, meta)
+        return jsonify(meta | {"id": sid})
+
+
+@app.post("/api/signatures/<sid>/rename")
+def rename_signature(sid):
+    with lock:
+        path = signature_path(sid, ".json")
+        with open(path, encoding="utf-8") as f:
+            meta = json.load(f)
+        meta["name"] = clean_label(request.get_json(force=True).get("name"), meta.get("name", "Signature"))
+        write_signature_meta(sid, meta)
+        return jsonify(meta | {"id": sid})
+
+
+@app.delete("/api/signatures/<sid>")
+def delete_signature(sid):
+    with lock:
+        signature_path(sid, ".png")
+        for ext in (".png", ".json"):
+            try:
+                os.remove(os.path.join(SIGNATURE_DIR, sid + ext))
+            except OSError:
+                pass
+        return jsonify(ok=True)
 
 
 @app.delete("/api/library/<item_id>")

@@ -316,7 +316,7 @@ def test_saved_pdfs_library():
     assert r.json["name"] == "bankstatement.pdf" and server.docs[reopened["id"]].name == "bankstatement.pdf"
     assert c.post(f"/api/library/{item['id']}/rename", json={"name": "  "}).status_code == 400
     dl = c.get(f"/api/library/{item['id']}/download")
-    assert "bankstatement_edited.pdf" in dl.headers["Content-Disposition"]
+    assert "bankstatement.pdf" in dl.headers["Content-Disposition"]
     assert "again" in fitz.open(stream=dl.data, filetype="pdf")[0].get_text()
     assert c.post("/api/library/..%2f..%2fevil/open").status_code in (400, 404)
     assert c.post("/api/library/" + "0" * 32 + "/open").status_code == 400
@@ -889,6 +889,83 @@ def test_find_pages_and_downloads_through_the_server():
         assert r.status_code == 401 and r.json["password"], r.json
         r = send(password="abc123")
         assert r.status_code == 200 and len(r.json["pages"]) == 5, r.json
+    finally:
+        _cleanup(server)
+
+
+def test_scanned_pages_are_reported():
+    d = load("scan.pdf")
+    assert d.info()["pages"][0]["scan"] is True
+    assert d.ocr(0) > 0
+    assert d.info()["pages"][0]["scan"] is False, "a page with recognised text is no longer a plain scan"
+    d.undo()
+    assert d.info()["pages"][0]["scan"] is True
+    assert load("embedded.pdf").info()["pages"][0]["scan"] is False
+
+
+def test_scan_edit_clears_wide_print_but_keeps_borders():
+    # A wide font: the recognised box ends before the printed digits do.
+    src = fitz.open()
+    sp = src.new_page(width=400, height=120)
+    sp.draw_rect(fitz.Rect(20, 30, 380, 80), color=(0, 0, 0), width=1)
+    sp.draw_line((150, 30), (150, 80), color=(0, 0, 0), width=1)
+    sp.insert_text((30, 60), "Receipt", fontsize=11)
+    sp.insert_text((160, 60), "7465091781727735808", fontsize=11, morph=(fitz.Point(160, 60), fitz.Matrix(1.45, 1)))
+    scan = fitz.open()
+    scan.new_page(width=400, height=120).insert_image(fitz.Rect(0, 0, 400, 120), pixmap=sp.get_pixmap(dpi=200))
+    d = Document(scan.tobytes(), "wide.pdf")
+    assert d.ocr(0) >= 2
+    p = next(q for q in d.layout(0)["paras"] if "".join(r["text"] for r in q["runs"]).startswith("746"))
+    d.replace_text(0, p["id"], [dict(p["runs"][0], text="12")])
+    out = reread(d)[0]
+    pix = out.get_pixmap(dpi=100, clip=fitz.Rect(200, 45, 375, 66), colorspace=fitz.csGRAY)
+    assert min(pix.samples) > 150, "old digits must not show after the new text"
+    edge = out.get_pixmap(dpi=100, clip=fitz.Rect(379, 50, 381, 60), colorspace=fitz.csGRAY)
+    assert min(edge.samples) < 120, "the table border must stay"
+    label = out.get_pixmap(dpi=100, clip=fitz.Rect(28, 48, 80, 62), colorspace=fitz.csGRAY)
+    assert min(label.samples) < 100, "the neighbouring cell must stay"
+
+
+def test_rename_open_pdf():
+    server, c = _server()
+    try:
+        tab = _open(c, "embedded.pdf", "receipt.pdf")
+        r = c.post(f"/api/rename?doc={tab}", json={"name": '  My: "new" name.pdf '})
+        assert r.status_code == 200 and r.json["name"] == "My new name.pdf", r.json
+        assert 'My new name.pdf' in c.get(f"/api/export?doc={tab}").headers["Content-Disposition"]
+        item = c.get("/api/library").json["items"][0]
+        assert item["name"] == "My new name.pdf", "the kept copy must use the new name"
+        _edit(c, tab, "quick", "rapid")
+        assert c.post(f"/api/rename?doc={tab}", json={"name": "Final"}).json["name"] == "Final.pdf"
+        assert c.get("/api/library").json["items"][0]["name"] == "Final.pdf"
+        assert c.post(f"/api/rename?doc={tab}", json={"name": " .pdf "}).status_code == 400
+    finally:
+        _cleanup(server)
+
+
+def test_signature_storage():
+    import io
+    server, c = _server()
+    try:
+        assert c.get("/api/signatures").json["items"] == []
+        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 120, 40), 1)
+        pix.set_rect(pix.irect, (0, 0, 0, 0))
+        pix.set_rect(fitz.IRect(10, 10, 110, 30), (20, 20, 120, 255))
+        r = c.post("/api/signatures", data={"file": (io.BytesIO(pix.tobytes("png")), "sign.png"), "name": "My sign: v1"})
+        assert r.status_code == 200 and r.json["name"] == "My sign v1" and (r.json["w"], r.json["h"]) == (120, 40), r.json
+        sid = r.json["id"]
+        png = c.get(f"/api/signatures/{sid}.png")
+        back = fitz.Pixmap(png.data)
+        assert png.status_code == 200 and back.alpha and back.pixel(2, 2)[3] == 0, "transparency must be kept"
+        assert c.post(f"/api/signatures/{sid}/rename", json={"name": "Full signature"}).json["name"] == "Full signature"
+        assert [i["name"] for i in c.get("/api/signatures").json["items"]] == ["Full signature"]
+        bad = c.post("/api/signatures", data={"file": (io.BytesIO(b"not an image"), "x.png")})
+        assert bad.status_code == 400, bad.json
+        assert c.get("/api/signatures/../../x.png").status_code in (400, 404)
+        assert c.delete(f"/api/signatures/{sid}").status_code == 200
+        assert c.get("/api/signatures").json["items"] == []
+        assert c.get(f"/api/signatures/{sid}.png").status_code == 400
+        assert os.path.dirname(server.SIGNATURE_DIR) == os.path.dirname(server.LIBRARY_DIR)
     finally:
         _cleanup(server)
 

@@ -142,6 +142,9 @@ body.panel-closed #panel:not(:has(> .pbar:not([hidden]))) { display: none; }
 #docinfo dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: var(--s2) var(--s3); font-size: 13px; }
 #docinfo dt { color: var(--muted); }
 #docinfo dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-weight: 500; }
+.namebtn { border: 0; background: none; padding: 2px 4px; margin: -2px -4px; border-radius: 5px; font: inherit; color: inherit; text-align: right; overflow-wrap: anywhere; cursor: text; }
+.namebtn:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.tabrename { flex: 1; min-width: 0; height: 28px; padding: 0 6px; margin: 0 2px; border: 1px solid var(--accent); border-radius: 6px; background: var(--surface); font-weight: 600; box-shadow: 0 0 0 3px var(--accent-soft); outline: 0; }
 .keys { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
 .keys li { display: flex; align-items: center; justify-content: space-between; }
 .keys span { color: var(--muted); }
@@ -182,6 +185,12 @@ kbd { font: 500 var(--text-xs)/1 var(--font); padding: 3px 6px; border-radius: 5
 .page > img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
 .page > img:not([src]) { visibility: hidden; }
 .layer { position: absolute; inset: 0; }
+#scanbar { position: sticky; top: 0; left: 0; z-index: 8; display: flex; align-items: center; gap: var(--s3); max-width: 760px; margin: 0 auto var(--s4); padding: var(--s3) var(--s4); background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius-lg); box-shadow: var(--shadow-md); }
+#scanbar > .ic { color: var(--accent-ink); width: 22px; height: 22px; }
+#scanbar div { flex: 1; min-width: 0; }
+#scanbar b { display: block; }
+#scanbar span { display: block; color: var(--muted); font-size: 13px; }
+@media (max-width: 640px) { #scanbar { flex-wrap: wrap; } #scanbar #scanAll { flex: 1; } }
 .pagechip { position: absolute; top: 10px; right: 10px; z-index: 4; background: var(--surface); border: 1px solid var(--line); color: var(--ink); border-radius: var(--radius); padding: 6px 12px; font-size: var(--text-sm); font-weight: 500; box-shadow: var(--shadow-md); cursor: pointer; }
 .pagechip:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .tool-text .layer { cursor: text; }
@@ -305,6 +314,13 @@ dialog .row { display: flex; flex-direction: row-reverse; gap: var(--s2); margin
 .tool-place .layer { cursor: copy; }
 .tool-place .t, .tool-place .i, .tool-place .w { pointer-events: none; }
 #signDialog { width: min(600px, 94vw); }
+#cropDialog { width: min(820px, 96vw); }
+.cropstage { display: flex; justify-content: center; background: #1f2937; border-radius: var(--radius); padding: 8px; }
+#cropCanvas { display: block; max-width: 100%; cursor: crosshair; touch-action: none; }
+.cropopts { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s3); flex-wrap: wrap; }
+.cropresult { display: flex; flex-direction: column; gap: 4px; margin-top: var(--s3); font-size: var(--text-sm); }
+#cropPreview { width: 100%; height: auto; aspect-ratio: 560 / 150; border: 1px solid var(--line); border-radius: var(--radius);
+  background: #fff repeating-conic-gradient(#eef0f3 0 25%, #fff 0 50%) 0 0 / 16px 16px; }
 .stabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: var(--s4); }
 .stabs button { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 8px 12px; cursor: pointer; color: var(--muted); font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .stabs button .ic { width: 16px; height: 16px; }
@@ -325,13 +341,17 @@ dialog .row { display: flex; flex-direction: row-reverse; gap: var(--s2); margin
 .sigupload { position: relative; }
 .sigupload #sigPick { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: var(--surface); }
 .sigupload.has #sigPick { top: auto; bottom: 8px; transform: translateX(-50%); }
-.savedsigs { display: flex; align-items: center; gap: var(--s2); margin-bottom: var(--s3); flex-wrap: wrap; }
-.savedsig { position: relative; height: 46px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; cursor: pointer; }
-.savedsig img { height: 100%; display: block; }
-.savedsig:hover { border-color: var(--accent); }
-.savedsig .rm { position: absolute; top: -8px; right: -8px; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--muted); display: none; place-items: center; padding: 0; cursor: pointer; }
-.savedsig .rm .ic { width: 12px; height: 12px; }
-.savedsig:hover .rm, .savedsig:focus-within .rm { display: grid; }
+.minegrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--s2); max-height: min(300px, 40vh); overflow-y: auto; padding: 2px; }
+.minesig { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); cursor: pointer; text-align: center; }
+.minesig:hover, .minesig:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.minesig img { height: 64px; width: 100%; object-fit: contain; background: #fff; border-radius: 4px; }
+.minesig span { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mineempty p { margin: 0 0 var(--s2); color: var(--muted); }
+#mineManage { margin-top: var(--s2); }
+.sigsactions { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.sigsintro { margin: -6px 0 var(--s4); max-width: 720px; }
+.sigsgrid .cardthumb { object-fit: contain; object-position: center; background: #fff; padding: var(--s3); height: 150px; }
+body.dragging #sigs .sigsgrid, body.dragging #sigsEmpty { outline: 2px dashed var(--accent); outline-offset: 6px; border-radius: var(--radius-lg); }
 
 /* -------------------------------------------------------------- organise pages */
 #organizer { position: absolute; inset: 0; z-index: 25; background: var(--canvas); overflow-y: auto; padding: var(--s5); }
