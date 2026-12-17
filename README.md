@@ -29,13 +29,15 @@ Then open http://localhost:8765. Saved PDFs are kept in the `pdf-editor-data` vo
 | Add a photo | Choose **Add photo**, drop an image on the page, or paste with Ctrl+V. It is selected straight away. |
 | Move or resize an image | In **Edit**, click it, then drag it or its handles, or type a width and height in the bar at the top. |
 | Align an image | Click it, then choose Left, Centre, Right, Top, Middle or Bottom. |
+| Turn or nudge an image | Click it, then use **Turn** Left/Right (or press R), and the **Nudge** arrows or the arrow keys (Shift for bigger steps). |
 | Replace or delete an image | Click it, then choose **Replace** or **Delete**. |
 | Edit a scanned page | Click **Make scanned text editable** on the page, then click the text. |
 | Move or copy part of a page | Choose **Select area** and drag around it. Drag the box to its new place, or pick a page and an alignment, then click **Move here** or **Copy here**. Arrow keys nudge it. |
 | Remove anything | Choose **Erase area** and drag over it. |
 | Fill in a form | Click the field. |
 | Rotate, insert or delete pages | Hover over a thumbnail on the left, or use **Pages**. |
-| Organise pages | **Pages** shows every page. Drag to reorder; select pages to rotate, duplicate, delete, **Extract** (one new PDF) or **Split** (one PDF per page, in a zip). **Add PDF** merges another PDF in. |
+| Organise pages | **Pages** shows every page. Drag to reorder; select pages to rotate, duplicate, delete, **Extract** (one new PDF) or **Split** (one PDF per page, in a zip). **Add PDF** adds pages from Saved PDFs, from new uploads, or both. |
+| Combine PDFs | On **Home**, choose **Combine PDFs**. Add PDFs from Saved PDFs, upload new ones, or mix both, and put them in order. They open as one new PDF in **Organise pages**, so you can rearrange every page. |
 | Find and replace | **Find** or Ctrl+F. Type a word to highlight every match, then **Replace this one** or **Replace all**. |
 | Keep your signature | **Signatures** (left rail): **Upload signature** with a photo or scan of your handwritten signature, or **Draw one**. Drag a box around the signature on the photo; the paper, shadows and surroundings are removed for you. **Crop** a stored one again, rename or delete it there. |
 | Sign | **Sign**: pick one of **My signatures**, or draw, type or upload one, or add today's date, then click on the page. Drag or resize it afterwards. |

@@ -887,7 +887,8 @@ class Document:
     def _images(self, page):
         out = []
         counts: dict[int, int] = {}
-        for info in page.get_image_info(xrefs=True):
+        infos = page.get_image_info(xrefs=True)
+        for seq, info in enumerate(infos):
             xref = info.get("xref", 0)
             nth = counts.get(xref, 0)
             counts[xref] = nth + 1
@@ -899,6 +900,7 @@ class Document:
                 "id": len(out), "x0": r.x0, "y0": r.y0, "x1": r.x1, "y1": r.y1,
                 "background": area > 0.85,
                 "_xref": xref, "_nth": nth, "_transform": tuple(info["transform"]),
+                "_seq": seq, "_total": len(infos),
             })
         return out
 
@@ -1394,21 +1396,34 @@ class Document:
         """Rewrite one image's drawing command in the page content, keeping its
         position in the stacking order. Returns False if it is not reachable."""
         xref = image["_xref"]
-        if not xref:
-            return False
-        names = [i[7] for i in page.get_images(full=True) if i[0] == xref and i[9] == 0]
-        if not names:
+        direct = [i for i in page.get_images(full=True) if i[9] == 0]
+        if not direct:
             return False
         page.clean_contents()
         contents = page.get_contents()
         if not contents:
             return False
         stream = self.doc.xref_stream(contents[0])
-        pattern = re.compile(rb"/" + re.escape(names[0].encode()) + rb"\s+Do\b")
-        matches = list(pattern.finditer(stream))
-        if image["_nth"] >= len(matches):
-            return False
-        m = matches[image["_nth"]]
+
+        def draws(names):
+            alt = b"|".join(re.escape(n.encode()) for n in sorted(names))
+            return list(re.finditer(rb"/(?:" + alt + rb")\s+Do\b", stream))
+
+        # Images are listed in the order they are drawn. When every one is drawn
+        # straight from the page, that order finds the right drawing even when the
+        # same picture is on the page twice (one copy under several names, which
+        # also makes the reported xref unreliable).
+        everything = draws({i[7] for i in direct})
+        if len(everything) == image.get("_total", -1):
+            m = everything[image["_seq"]]
+        else:
+            names = {i[7] for i in direct if i[0] == xref}
+            if not xref or not names:
+                return False
+            matches = draws(names)
+            if image["_nth"] >= len(matches):
+                return False
+            m = matches[image["_nth"]]
         new = replacement(m.group(0))
         self.doc.update_stream(contents[0], stream[:m.start()] + new + stream[m.end():])
         return True
@@ -1427,6 +1442,10 @@ class Document:
             page = self._page(index)
             image = self._get_image(index, image_id)
             old = fitz.Rect(image["x0"], image["y0"], image["x1"], image["y1"])
+            # A picture can be the whole page (a scan), so it must not slip out of sight.
+            shown = lambda r: (fitz.Rect(r) & page.rect).get_area() / max(r.get_area(), 1e-6)
+            if shown(new_rect) < 0.5 and shown(new_rect) < shown(old):
+                raise EditError("That would move the image off the page.")
             sx, sy = new_rect.width / old.width, new_rect.height / old.height
             # T moves the old box to the new one in page space. Pulled back through
             # the image's own matrix it becomes a local 'cm' valid for any rotation.
@@ -1440,9 +1459,44 @@ class Document:
                 self._reinsert_image(page, image, old, new_rect)
         return self.run(op, index)
 
+    def rotate_image(self, index, image_id, degrees=90):
+        """Turn an image about its centre by a multiple of 90 degrees (clockwise)."""
+        degrees = int(degrees) % 360
+        if degrees % 90:
+            raise EditError("Images can only be turned in quarter turns.")
+        def op():
+            page = self._page(index)
+            image = self._get_image(index, image_id)
+            if not degrees:
+                return
+            cx, cy = (image["x0"] + image["x1"]) / 2, (image["y0"] + image["y1"]) / 2
+            T = fitz.Matrix(1, 0, 0, 1, -cx, -cy) * fitz.Matrix(degrees) * fitz.Matrix(1, 0, 0, 1, cx, cy)
+            C = fitz.Matrix(1, 0, 0, -1, 0, 1) * fitz.Matrix(image["_transform"])
+            if abs(C.a * C.d - C.b * C.c) < 1e-9:
+                raise EditError("This image cannot be turned.")
+            M = C * T * ~C
+            cm = f"q {M.a:.6f} {M.b:.6f} {M.c:.6f} {M.d:.6f} {M.e:.6f} {M.f:.6f} cm ".encode()
+            if not self._image_edit_stream(page, image, lambda cmd: cm + cmd + b" Q"):
+                raise EditError("This image can't be turned here.")
+        return self.run(op, index)
+
     def _reinsert_image(self, page, image, old, new_rect):
-        pix = page.get_pixmap(matrix=fitz.Matrix(3, 3), clip=old, alpha=False)
-        png = pix.tobytes("png")
+        # The picture itself (with its transparency) where possible: a snapshot of
+        # the area would carry whatever is underneath, such as a scanned page.
+        png = None
+        try:
+            pix = fitz.Pixmap(self.doc, image["_xref"])
+            mask = self.doc.xref_get_key(image["_xref"], "SMask")
+            if mask[0] == "xref":
+                pix = fitz.Pixmap(pix, fitz.Pixmap(self.doc, int(mask[1].split()[0])))
+            if pix.colorspace and pix.colorspace.n not in (1, 3):
+                pix = fitz.Pixmap(fitz.csRGB, pix)
+            if abs(pix.width / pix.height - old.width / old.height) < 0.05 * old.width / old.height:
+                png = pix.tobytes("png")
+        except Exception:
+            png = None
+        if png is None:
+            png = page.get_pixmap(matrix=fitz.Matrix(3, 3), clip=old, alpha=False).tobytes("png")
         self._erase_region(page, old)
         page.insert_image(new_rect, stream=png, keep_proportion=False)
 

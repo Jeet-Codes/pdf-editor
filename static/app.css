@@ -165,6 +165,11 @@ kbd { font: 500 var(--text-xs)/1 var(--font); padding: 3px 6px; border-radius: 5
 .segment { display: flex; border: 1px solid var(--line-strong); border-radius: var(--radius); overflow: hidden; }
 .seg { flex: 1; border: 0; border-right: 1px solid var(--line-strong); background: var(--surface); height: 32px; padding: 0 4px; cursor: pointer; font-size: 13px; }
 .seg:last-child { border-right: 0; }
+.seg .ic { width: 15px; height: 15px; vertical-align: -3px; margin-right: 3px; }
+.ic.flip { transform: scaleX(-1); }
+.nudge { display: grid; grid-template-columns: repeat(3, 36px); grid-template-rows: repeat(2, 30px); grid-template-areas: ". u ." "l d r"; gap: 4px; }
+.nudge .seg { border: 1px solid var(--line-strong); border-radius: var(--radius); height: 30px; padding: 0; }
+.nudge .seg .ic { margin: 0; }
 .seg:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .seg:focus-visible { outline-offset: -2px; }
 .hint { color: var(--muted); font-size: var(--text-sm); margin: 0; }
@@ -248,7 +253,8 @@ dialog .dropicon.small .ic { width: 20px; height: 20px; }
 .sectionhead h2 { margin: 0; font-size: var(--text-lg); font-weight: 650; }
 .searchwrap { position: relative; width: min(300px, 100%); }
 .searchwrap .ic { position: absolute; left: 10px; top: 9px; width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
-#savedSearch { padding-left: 34px; }
+#savedSearch, #combineSearch { padding-left: 34px; }
+.combinelist .fileic { width: 30px; height: 40px; border: 1px solid var(--line); border-radius: 3px; display: grid; place-items: center; color: var(--muted); background: var(--surface); flex: none; }
 .searchwrap:has(#savedSearch[hidden]) { display: none; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--s4); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; display: flex; flex-direction: column; min-width: 0; box-shadow: var(--shadow-sm); transition: box-shadow var(--fast), border-color var(--fast), transform var(--fast); }
@@ -425,3 +431,30 @@ body.dragging #sigs .sigsgrid, body.dragging #sigsEmpty { outline: 2px dashed va
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0s !important; transition-duration: 0s !important; }
 }
+
+/* combine PDFs */
+.landingbtns { display: flex; gap: var(--s2); justify-content: center; flex-wrap: wrap; }
+.landingbtns .big { height: 44px; padding: 0 22px; font-size: var(--text-lg); }
+#combineDialog { width: min(640px, 94vw); }
+.combinelist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; counter-reset: pdf; }
+.combinelist li { display: flex; align-items: center; gap: var(--s2); padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2, var(--surface)); counter-increment: pdf; }
+.combinelist li::before { content: counter(pdf); width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-ink); font-size: 12px; font-weight: 600; display: grid; place-items: center; flex: none; }
+.combinelist img { width: 30px; height: 40px; object-fit: cover; border: 1px solid var(--line); border-radius: 3px; background: #fff; flex: none; }
+.combinelist .nm { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.combinelist .nm b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combinelist .nm span { font-size: var(--text-sm); color: var(--muted); }
+.combinelist button { border: 0; background: transparent; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; display: grid; place-items: center; color: var(--ink); }
+.combinelist button:hover:not(:disabled) { background: var(--hover); }
+.combinelist button:disabled { opacity: .3; cursor: default; }
+.combinelist button.danger { color: var(--danger); }
+.combinelist .ic { width: 16px; height: 16px; }
+.combineempty { margin: 0; padding: var(--s4); text-align: center; border: 1px dashed var(--line-strong); border-radius: var(--radius); color: var(--muted); }
+.combinepicker { margin-top: var(--s3); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--s2); }
+.combinepicker .searchwrap { margin-bottom: var(--s2); }
+.combinepick { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--s2); max-height: 260px; overflow-y: auto; }
+.combinepick button { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); cursor: pointer; text-align: left; color: var(--ink); }
+.combinepick button:hover { border-color: var(--accent); }
+.combinepick button.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.combinepick img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 3px; background: #fff; border: 1px solid var(--line); }
+.combinepick b { font-size: 12px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combinepick span { font-size: 11px; color: var(--muted); }
