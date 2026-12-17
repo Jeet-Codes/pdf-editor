@@ -943,6 +943,106 @@ def test_rename_open_pdf():
         _cleanup(server)
 
 
+def test_move_repeated_signature_on_scan():
+    # A scanned page with the same signature placed twice: moving one must move
+    # just that picture, not a snapshot of the scan around it.
+    src = fitz.open()
+    page = src.new_page(width=400, height=500)
+    scan = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 400, 500), False)
+    scan.set_rect(scan.irect, (240, 240, 235))
+    scan.set_rect(fitz.IRect(40, 200, 360, 215), (30, 30, 30))      # a printed line
+    page.insert_image(page.rect, pixmap=scan)
+    d = Document(src.tobytes(), "scan_sig.pdf")
+    sig = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 200, 50), True)
+    sig.set_rect(sig.irect, (0, 0, 0, 0))
+    sig.set_rect(fitz.IRect(10, 20, 190, 28), (20, 30, 120, 255))
+    png = sig.tobytes("png")
+    d.add_image(0, [50, 100, 150, 125], png)
+    d.add_image(0, [50, 190, 150, 215], png)                         # over the printed line
+    second = [i for i in d.layout(0)["images"] if abs(i["y0"] - 190) < 1][0]
+    d.move_image(0, second["id"], [200, 300, 300, 325])
+    out = reread(d)[0]
+    boxes = sorted((round(i["bbox"][0]), round(i["bbox"][1])) for i in out.get_image_info())
+    assert boxes == [(0, 0), (50, 100), (200, 300)], boxes
+    pix = out.get_pixmap(clip=fitz.Rect(40, 200, 360, 215))
+    dark = sum(1 for y in range(pix.height) for x in range(pix.width) if pix.pixel(x, y)[0] < 80)
+    assert dark > pix.width * pix.height * 0.9, "the printed line under the old spot was lost"
+
+
+def test_combine_saved_and_uploaded():
+    # Saved PDFs are sent by id (the server reads them), uploads as files; both
+    # can start a new combined document or be merged into one.
+    import io
+
+    def pdf(n):
+        doc = fitz.open()
+        for k in range(n):
+            doc.new_page().insert_text((72, 72), f"Page {k + 1} of {n}")
+        return doc.tobytes()
+
+    def opened(name, n):
+        r = c.post("/api/open", data={"file": (io.BytesIO(pdf(n)), name)})
+        assert r.status_code == 200, r.json
+        return r.json["id"]
+
+    server, c = _server()
+    try:
+        a = opened("three.pdf", 3)
+        assert c.post(f"/api/save?doc={a}").status_code == 200
+        b = opened("single.pdf", 1)
+        assert c.post(f"/api/save?doc={b}").status_code == 200
+        items = {i["name"]: i["id"] for i in c.get("/api/library").json["items"]}
+        r = c.post("/api/open", data={"library": items["three.pdf"], "name": "Combined - three"})
+        assert r.status_code == 200, r.json
+        new, pages = r.json["id"], len(r.json["pages"])
+        assert r.json["name"] == "Combined - three.pdf" and pages == 3, (r.json["name"], pages)
+        r = c.post(f"/api/merge?doc={new}", data={"library": items["single.pdf"], "at": 1})
+        assert r.status_code == 200 and len(r.json["pages"]) == 4, r.json
+        r = c.post(f"/api/merge?doc={new}", data={"file": (io.BytesIO(pdf(1)), "extra.pdf"), "at": 4})
+        assert r.status_code == 200 and len(r.json["pages"]) == 5, r.json
+        r = c.post(f"/api/merge?doc={new}", data={"file": (io.BytesIO(b""), "empty.pdf")})
+        assert r.status_code == 400 and "empty" in r.json["error"], r.json
+    finally:
+        _cleanup(server)
+
+
+def test_image_cannot_leave_the_page():
+    src = fitz.open()
+    src.new_page(width=400, height=500)
+    d = Document(src.tobytes(), "picture.pdf")
+    pic = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 300, 200), False)
+    pic.set_rect(pic.irect, (0, 0, 255))
+    d.add_image(0, [40, 40, 340, 240], pic.tobytes("png"))
+    box = lambda: [round(d.layout(0)["images"][0][k]) for k in ("x0", "y0", "x1", "y1")]
+    try:
+        d.move_image(0, 0, [380, -190, 680, 10])
+        raise AssertionError("the picture was moved off the page")
+    except EditError as e:
+        assert "off the page" in str(e)
+    assert box() == [40, 40, 340, 240], box()
+    d.move_image(0, 0, [90, 280, 390, 480])
+    assert box() == [90, 280, 390, 480], box()
+
+
+def test_rotate_image():
+    src = fitz.open()
+    src.new_page(width=400, height=500)
+    d = Document(src.tobytes(), "turn.pdf")
+    pic = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 200, 50), False)
+    pic.set_rect(pic.irect, (0, 0, 255))
+    pic.set_rect(fitz.IRect(0, 0, 20, 50), (255, 0, 0))             # red at the left end
+    d.add_image(0, [100, 100, 200, 125], pic.tobytes("png"))
+    d.rotate_image(0, 0, 90)
+    img = d.layout(0)["images"][0]
+    box = [round(img[k], 1) for k in ("x0", "y0", "x1", "y1")]
+    assert box == [137.5, 62.5, 162.5, 162.5], box                  # same centre, turned upright
+    pix = reread(d)[0].get_pixmap()
+    assert pix.pixel(150, 66)[0] > 200 and pix.pixel(150, 158)[2] > 200, "turned the wrong way"
+    d.rotate_image(0, 0, 270)
+    img = d.layout(0)["images"][0]
+    assert [round(img[k], 1) for k in ("x0", "y0", "x1", "y1")] == [100, 100, 200, 125]
+
+
 def test_signature_storage():
     import io
     server, c = _server()

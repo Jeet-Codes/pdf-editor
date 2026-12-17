@@ -1047,8 +1047,14 @@ async function applyArea(move) {
 function deselect() {
   cancelArea();
   if (!S.selected) return;
+  const { pending, p: pp, img: pimg } = S.selected;
+  if (pending) {            // a nudge not saved yet: keep it
+    clearTimeout(nudgeTimer);
+    S.selected.pending = null;
+    op({ type: "move_image", page: pp.index, id: pimg.id, rect: pending });
+  }
   const n = S.selected.node;
-  if (n && n.isConnected) { n.classList.remove("sel"); n.replaceChildren(); place(n, S.selected.img); }
+  if (n && n.isConnected) { n.classList.remove("sel"); n.replaceChildren(); place(n, pending ? { x0: pending[0], y0: pending[1], x1: pending[2], y1: pending[3] } : S.selected.img); }
   S.selected = null;
   $("#imagebar").hidden = true;
 }
@@ -1107,6 +1113,34 @@ function resizeSelected(changed) {
   setImageRect([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]);
 }
 
+// Arrow nudges show at once and are saved together once the keys go quiet, as one undo step.
+let nudgeTimer = 0;
+function nudgeSelected(dx, dy) {
+  const sel = S.selected;
+  if (!sel) return;
+  const { img, p } = sel;
+  const w = img.x1 - img.x0, h = img.y1 - img.y0;
+  const base = sel.pending || [img.x0, img.y0, img.x1, img.y1];
+  const [x, y] = keepOnPage(p, img, base[0] + dx, base[1] + dy);
+  sel.pending = [x, y, x + w, y + h];
+  place(sel.node, { x0: x, y0: y, x1: x + w, y1: y + h });
+  clearTimeout(nudgeTimer);
+  nudgeTimer = setTimeout(() => {
+    const target = sel.pending;
+    sel.pending = null;
+    if (S.selected === sel && target) setImageRect(target);
+  }, 450);
+}
+
+async function rotateSelected(degrees) {
+  const sel = S.selected;
+  if (!sel) return;
+  const { img, p } = sel;
+  const cx = (img.x0 + img.x1) / 2, cy = (img.y0 + img.y1) / 2, w = img.x1 - img.x0, h = img.y1 - img.y0;
+  const state = await op({ type: "rotate_image", page: p.index, id: img.id, degrees });
+  if (state) await reselect(p, [cx - h / 2, cy - w / 2, cx + h / 2, cy + w / 2]);
+}
+
 function alignSelected(ax, ay) {
   const sel = S.selected;
   if (!sel) return;
@@ -1123,6 +1157,13 @@ function alignSelected(ax, ay) {
   setImageRect([x, y, x + w, y + h]);
 }
 
+// Where an image of size w x h may go: on the page, or no further off it than it already was.
+function keepOnPage(p, from, x, y) {
+  const w = from.x1 - from.x0, h = from.y1 - from.y0;
+  const fit = (v, room, was) => Math.min(Math.max(0, room, was), Math.max(Math.min(0, room, was), v));
+  return [fit(x, p.w - w, from.x0), fit(y, p.h - h, from.y0)];
+}
+
 function dragImage(ev, handle) {
   const sel = S.selected;
   if (!sel) return;
@@ -1131,11 +1172,17 @@ function dragImage(ev, handle) {
   const start = { x: ev.clientX, y: ev.clientY };
   const r0 = { x0: img.x0, y0: img.y0, x1: img.x1, y1: img.y1 };
   const ratio = (r0.x1 - r0.x0) / (r0.y1 - r0.y0);
-  let r = { ...r0 };
+  let r = { ...r0 }, started = false;
   const move = e => {
+    // A click with a shaky hand is not a drag: on a scan it would shift the whole page.
+    if (!started && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 5) return;
+    started = true;
     const dx = (e.clientX - start.x) / S.zoom, dy = (e.clientY - start.y) / S.zoom;
     r = { ...r0 };
-    if (!handle) { r.x0 += dx; r.x1 += dx; r.y0 += dy; r.y1 += dy; }
+    if (!handle) {
+      const [x, y] = keepOnPage(p, r0, r0.x0 + dx, r0.y0 + dy);
+      r = { x0: x, y0: y, x1: x + r0.x1 - r0.x0, y1: y + r0.y1 - r0.y0 };
+    }
     else {
       if (handle.includes("w")) r.x0 += dx;
       if (handle.includes("e")) r.x1 += dx;
@@ -1283,6 +1330,14 @@ $("#iDelete").onclick = () => {
   if (S.selected) op({ type: "delete_image", page: S.selected.p.index, id: S.selected.img.id });
 };
 $("#iDone").onclick = () => deselect();
+$("#iRotL").onclick = () => rotateSelected(270);
+$("#iRotR").onclick = () => rotateSelected(90);
+$$("#imagebar [data-nudge]").forEach(b => {
+  b.onclick = ev => {
+    const [dx, dy] = b.dataset.nudge.split(",").map(Number), step = ev.shiftKey ? 10 : 2;
+    nudgeSelected(dx * step, dy * step);
+  };
+});
 $("#aCancel").onclick = () => cancelArea();
 $("#aMove").onclick = () => applyArea(true);
 $("#aCopy").onclick = () => applyArea(false);
@@ -1352,6 +1407,14 @@ window.addEventListener("keydown", ev => {
     placeGhost();
     return;
   }
+  if (S.selected && ev.key.startsWith("Arrow") && !ctrl) {
+    ev.preventDefault();
+    const step = ev.shiftKey ? 10 : 1;
+    nudgeSelected(ev.key === "ArrowLeft" ? -step : ev.key === "ArrowRight" ? step : 0,
+                  ev.key === "ArrowUp" ? -step : ev.key === "ArrowDown" ? step : 0);
+    return;
+  }
+  if (S.selected && !ctrl && k === "r") { ev.preventDefault(); rotateSelected(ev.shiftKey ? 270 : 90); return; }
   if (ctrl && k === "z") { ev.preventDefault(); if (ev.shiftKey) $("#redoBtn").click(); else $("#undoBtn").click(); }
   else if (ctrl && k === "y") { ev.preventDefault(); $("#redoBtn").click(); }
   else if ((ev.key === "Delete" || ev.key === "Backspace") && S.selected) {
@@ -2502,7 +2565,7 @@ $("#orgDelete").onclick = async () => {
 };
 $("#orgExtract").onclick = () => downloadFrom(`/api/export?${docParam()}&pages=${selected().join(",")}`);
 $("#orgSplit").onclick = () => downloadFrom(`/api/export?${docParam()}&pages=${selected().join(",")}&split=1`);
-$("#orgAdd").onclick = () => { if (S.view === "editor" && S.doc) $("#fileMerge").click(); };
+$("#orgAdd").onclick = () => { if (S.view === "editor" && S.doc) openCombine("add"); };
 $("#fileMerge").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) mergeFile(f); };
 
 moveBrowserSignatures().then(refreshSignatures);
@@ -2514,3 +2577,181 @@ api("/api/tabs").then(async ({ tabs }) => {
   if (S.tabs.length) await activateTab(S.tabs[S.tabs.length - 1]);
   else await refreshLibrary();
 }).catch(e => toast(e.message, true));
+
+// ------------------------------------------------------------------ combine PDFs
+// Join PDFs from Saved PDFs and uploads into a new document ("new"), or add them to
+// the open one ("add"); the page organiser then opens so every page can be arranged.
+const combine = { mode: "new", items: [] };
+
+function passwordFor(name, wrong) {
+  return new Promise(resolve => {
+    askPassword({ name }, wrong, pw => resolve(pw));
+    const d = $("#pwDialog"), done = d.onclose;
+    d.onclose = () => { done(); if (!(d.returnValue === "ok" && $("#pwInput").value)) resolve(null); };
+  });
+}
+
+async function openCombine(mode) {
+  combine.mode = mode;
+  combine.items = [];
+  $("#combineTitle").textContent = mode === "add" ? "Add PDFs to this document" : "Combine PDFs";
+  $("#combineHint").textContent = mode === "add"
+    ? "Their pages go after the selected pages, or at the end. Add from Saved PDFs, upload new ones, or both."
+    : "Add PDFs from Saved PDFs, upload new ones, or both. They are joined in this order, and you can rearrange every page afterwards.";
+  $("#combineGo span").textContent = mode === "add" ? "Add pages" : "Combine";
+  $("#combineSearch").value = "";
+  $("#combinePicker").hidden = true;
+  $("#combineSaved").setAttribute("aria-expanded", "false");
+  try { S.library = (await api("/api/library")).items; } catch { /* keep what we have */ }
+  renderCombine();
+  $("#combineDialog").showModal();
+}
+
+function renderCombine() {
+  const list = combine.items;
+  $("#combineEmpty").hidden = !!list.length;
+  const need = combine.mode === "add" ? 1 : 2;
+  $("#combineGo").disabled = list.length < need;
+  $("#combineList").replaceChildren(...list.map((it, i) => {
+    const li = el("li");
+    if (it.id) {
+      const img = el("img", "", li); img.alt = "";
+      img.src = `/api/library/${it.id}/thumb.png?t=${it.time || 0}`;
+    } else {
+      el("span", "fileic", li).innerHTML = icon("file");
+    }
+    const nm = el("span", "nm", li);
+    el("b", "", nm).textContent = it.name;
+    el("span", "", nm).textContent = it.id
+      ? `${it.saved ? "Saved" : "Recent"} · ${it.pages} page${it.pages === 1 ? "" : "s"}`
+      : `Uploaded · ${sizeLabel(it.file.size)}`;
+    const btn = (iconName, label, fn, disabled, cls) => {
+      const b = el("button", cls || "", li); b.innerHTML = icon(iconName); b.title = label; b.setAttribute("aria-label", label);
+      b.disabled = disabled; b.onclick = fn;
+    };
+    btn("up", "Move up", () => { [list[i - 1], list[i]] = [list[i], list[i - 1]]; renderCombine(); }, i === 0);
+    btn("down", "Move down", () => { [list[i + 1], list[i]] = [list[i], list[i + 1]]; renderCombine(); }, i === list.length - 1);
+    btn("x", "Remove", () => { list.splice(i, 1); renderCombine(); }, false, "danger");
+    return li;
+  }));
+  renderCombinePick();
+}
+
+function renderCombinePick() {
+  if ($("#combinePicker").hidden) return;
+  const q = $("#combineSearch").value.trim().toLowerCase();
+  const items = [...S.library].sort((a, b) => (b.saved ? 1 : 0) - (a.saved ? 1 : 0))
+    .filter(i => i.name.toLowerCase().includes(q));
+  const picked = new Set(combine.items.filter(i => i.id).map(i => i.id));
+  const box = $("#combinePick");
+  if (!items.length) { box.replaceChildren(el("p", "muted")); box.firstChild.textContent = S.library.length ? "No match." : "Nothing in Saved PDFs yet."; return; }
+  box.replaceChildren(...items.map(item => {
+    const b = el("button");
+    b.classList.toggle("on", picked.has(item.id));
+    b.setAttribute("aria-pressed", picked.has(item.id));
+    const img = el("img", "", b); img.alt = ""; img.loading = "lazy";
+    img.src = `/api/library/${item.id}/thumb.png?t=${item.time}`;
+    el("b", "", b).textContent = item.name;
+    el("span", "", b).textContent = `${item.pages} page${item.pages === 1 ? "" : "s"}${item.saved ? "" : " · Recent"}`;
+    b.title = picked.has(item.id) ? `Remove ${item.name}` : `Add ${item.name}`;
+    b.onclick = () => {
+      const at = combine.items.findIndex(x => x.id === item.id);
+      if (at >= 0) combine.items.splice(at, 1);
+      else combine.items.push({ id: item.id, name: item.name, pages: item.pages, time: item.time, saved: item.saved });
+      renderCombine();
+    };
+    return b;
+  }));
+}
+
+// A form carrying one PDF: saved ones go by id and the server reads them itself,
+// so a download manager in the browser can't catch them on the way.
+function combineForm(item, pw, extra) {
+  const form = new FormData();
+  if (item.id) form.append("library", item.id); else form.append("file", item.file);
+  if (pw) form.append("password", pw);
+  for (const [k, v] of Object.entries(extra || {})) form.append(k, v);
+  return form;
+}
+
+// Sends one PDF, asking for its password if it has one. Returns the new state, or null if skipped.
+async function sendWithPassword(file, send) {
+  let pw = null, wrong = false;
+  for (;;) {
+    try { return await send(pw); }
+    catch (e) {
+      if (!(e.status === 401 && e.body && e.body.password)) throw e;
+      wrong = !!pw;
+      pw = await passwordFor(file.name, wrong);
+      if (!pw) return null;
+    }
+  }
+}
+
+async function runCombine() {
+  const items = combine.items.slice();
+  const mode = combine.mode;
+  $("#combineDialog").close();
+  let state = null, added = 0, skipped = [];
+  const sel = mode === "add" && !$("#organizer").hidden ? selected() : [];
+  let at = mode === "add" ? (sel.length ? sel[sel.length - 1] + 1 : S.pages.length) : 0;
+  const firstAt = at;
+  busyCount++;
+  $("#busy").hidden = false;
+  try {
+    for (const [n, item] of items.entries()) {
+      $("#busyText").textContent = `Adding ${item.name} (${n + 1} of ${items.length})…`;
+      const file = { name: item.name };
+      if (mode === "new" && !state) {
+        // The first PDF becomes a new document, under a name of its own.
+        const name = `Combined - ${item.name.replace(/\.pdf$/i, "")}`;
+        state = await sendWithPassword(file, pw =>
+          api("/api/open", { method: "POST", body: combineForm(item, pw, { name }) }));
+        if (!state) { skipped.push(item.name); continue; }
+        busyCount--;                 // opening a tab waits until nothing else is busy
+        try { await openInTab(state); } finally { busyCount++; $("#busy").hidden = false; }
+        at = state.pages.length;
+        continue;
+      }
+      const before = S.pages.length;
+      const next = await sendWithPassword(file, pw =>
+        api(`/api/merge?${docParam()}`, { method: "POST", body: combineForm(item, pw, { at }) }));
+      if (!next) { skipped.push(item.name); continue; }
+      applyState(next);
+      state = next;
+      added += next.pages.length - before;
+      at += next.pages.length - before;
+    }
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (--busyCount === 0) $("#busy").hidden = true;
+  }
+  if (!state) return;
+  if ($("#organizer").hidden) openOrganizer();
+  if (mode === "add") org.sel = new Set(Array.from({ length: added }, (_, i) => firstAt + i));
+  syncOrganizer();
+  const note = skipped.length ? ` Skipped ${skipped.join(", ")} (no password).` : "";
+  toast(mode === "add"
+    ? `Added ${added} page${added === 1 ? "" : "s"}. Drag pages to change their order, then click Done.${note}`
+    : `Combined into ${S.pages.length} pages. Drag pages to change their order, then click Done.${note}`);
+}
+
+$("#landingCombine").onclick = () => openCombine("new");
+$("#combineUpload").onclick = () => $("#fileCombine").click();
+$("#fileCombine").onchange = e => {
+  const files = [...e.target.files].filter(f => /\.pdf$/i.test(f.name) || f.type === "application/pdf");
+  e.target.value = "";
+  for (const f of files) combine.items.push({ file: f, name: f.name });
+  renderCombine();
+};
+$("#combineSaved").onclick = () => {
+  const open = $("#combinePicker").hidden;
+  $("#combinePicker").hidden = !open;
+  $("#combineSaved").setAttribute("aria-expanded", String(open));
+  renderCombinePick();
+  if (open) $("#combineSearch").focus();
+};
+$("#combineSearch").oninput = renderCombinePick;
+$("#combineCancel").onclick = () => $("#combineDialog").close();
+$("#combineGo").onclick = runCombine;

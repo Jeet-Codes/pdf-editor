@@ -169,21 +169,47 @@ def list_tabs():
         return jsonify(tabs=[describe(t, d) for t, d in docs.items()])
 
 
-@app.post("/api/open")
-def open_pdf():
+def library_bytes(item_id):
+    """A saved or recent PDF as it is now (its open tab's edits included)."""
+    with lock:
+        meta, path = library_item(item_id)
+        tab = open_tab_for(item_id)
+        if tab:
+            return meta, docs[tab].export()
+        with fitz.open(path) as doc:
+            return meta, doc.tobytes(garbage=3, deflate=True, deflate_fonts=True, deflate_images=False)
+
+
+def incoming_pdf():
+    """The PDF sent with a request: an upload, or one from Saved PDFs by its id.
+    Reading saved ones here keeps them away from browser download managers."""
+    item_id = request.form.get("library")
+    if item_id:
+        meta, data = library_bytes(item_id)
+        name = meta["name"] if meta["name"].lower().endswith(".pdf") else meta["name"] + ".pdf"
+        return data, name
     upload = request.files.get("file")
     if not upload:
         raise EditError("No file received.")
     data = upload.read()
+    if not data:
+        raise EditError(f"{upload.filename or 'That file'} arrived empty. Please try again.")
+    return data, upload.filename or "document.pdf"
+
+
+@app.post("/api/open")
+def open_pdf():
+    data, name = incoming_pdf()
+    name = clean_name(request.form["name"]) if request.form.get("name") else name
     with lock:
         try:
-            doc = Document(data, upload.filename or "document.pdf", request.form.get("password"))
+            doc = Document(data, name, request.form.get("password"))
         except PasswordRequired:
             return jsonify(password=True, wrong=bool(request.form.get("password"))), 401
         except EditError:
             raise
         except Exception as exc:
-            raise EditError(f"{upload.filename} could not be read as a PDF.") from exc
+            raise EditError(f"{name} could not be read as a PDF.") from exc
         return add_tab(doc)
 
 
@@ -392,14 +418,7 @@ def library_thumb(item_id):
 
 @app.get("/api/library/<item_id>/download")
 def library_download(item_id):
-    with lock:
-        meta, path = library_item(item_id)
-        tab = open_tab_for(item_id)
-        if tab:
-            data = docs[tab].export()
-        else:
-            with fitz.open(path) as doc:
-                data = doc.tobytes(garbage=3, deflate=True, deflate_fonts=True, deflate_images=False)
+    meta, data = library_bytes(item_id)
     return send_file(io.BytesIO(data), mimetype="application/pdf",
                      as_attachment=True, download_name=download_name(meta["name"]))
 
@@ -433,6 +452,8 @@ def operation():
             d.add_text(page, b["x"], b["y"], b.get("width"), b["runs"], b.get("align", "left"))
         elif kind == "move_image":
             d.move_image(page, b["id"], b["rect"])
+        elif kind == "rotate_image":
+            d.rotate_image(page, b["id"], b.get("degrees", 90))
         elif kind == "delete_image":
             d.delete_image(page, b["id"])
         elif kind == "erase":
@@ -496,10 +517,7 @@ def find_text():
 
 @app.post("/api/merge")
 def merge_pdf():
-    upload = request.files.get("file")
-    if not upload:
-        raise EditError("No file received.")
-    data, name = upload.read(), upload.filename or "That file"
+    data, name = incoming_pdf()
     with lock:
         d = need_doc()
         try:
