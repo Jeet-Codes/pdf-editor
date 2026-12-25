@@ -30,6 +30,12 @@ Then open http://localhost:8765. Saved PDFs are kept in the `pdf-editor-data` vo
 | Move or resize an image | In **Edit**, click it, then drag it or its handles, or type a width and height in the bar at the top. |
 | Align an image | Click it, then choose Left, Centre, Right, Top, Middle or Bottom. |
 | Turn or nudge an image | Click it, then use **Turn** Left/Right (or press R), and the **Nudge** arrows or the arrow keys (Shift for bigger steps). |
+| Edit a picture | Click it, then **Edit picture**: crop (free, square, ID photo and more), turn, mirror, straighten, round or circle shape, Auto fix, grey or black and white, brightness, contrast, colour, sharpness, opacity, and **Remove plain background**. |
+| Edit a scan or full-page photo | With nothing selected, choose **Edit this page's picture** in the details panel. |
+| Mirror, layer, copy or save an image | Click it, then use **Mirror**, **To front**/**To back**, **Duplicate** (Ctrl+D) or **Save as file**. |
+| Merge pictures on a page | Click one, choose **Merge with other pictures**, click the others (or Shift+click them), then **Merge**. They become one picture that looks the same. |
+| Join pictures into one | **Join pictures** on **Home** or in the details panel, or pick several with **Add photo**. Put them side by side, stacked or in a grid, then add the result to the page, open it as a PDF or download it. |
+| Turn pictures into a PDF | On **Home**, choose **Combine PDFs and pictures**, or drop pictures there. Each becomes a page, on A4 or in its own shape. |
 | Replace or delete an image | Click it, then choose **Replace** or **Delete**. |
 | Edit a scanned page | Click **Make scanned text editable** on the page, then click the text. |
 | Move or copy part of a page | Choose **Select area** and drag around it. Drag the box to its new place, or pick a page and an alignment, then click **Move here** or **Copy here**. Arrow keys nudge it. |
@@ -37,10 +43,11 @@ Then open http://localhost:8765. Saved PDFs are kept in the `pdf-editor-data` vo
 | Fill in a form | Click the field. |
 | Rotate, insert or delete pages | Hover over a thumbnail on the left, or use **Pages**. |
 | Organise pages | **Pages** shows every page. Drag to reorder; select pages to rotate, duplicate, delete, **Extract** (one new PDF) or **Split** (one PDF per page, in a zip). **Add PDF** adds pages from Saved PDFs, from new uploads, or both. |
-| Combine PDFs | On **Home**, choose **Combine PDFs**. Add PDFs from Saved PDFs, upload new ones, or mix both, and put them in order. They open as one new PDF in **Organise pages**, so you can rearrange every page. |
+| Combine PDFs and pictures | On **Home**, choose **Combine PDFs and pictures**. Add PDFs from Saved PDFs, upload PDFs or pictures, or mix them, and put them in order. They open as one new PDF in **Organise pages**, so you can rearrange every page. |
 | Find and replace | **Find** or Ctrl+F. Type a word to highlight every match, then **Replace this one** or **Replace all**. |
 | Keep your signature | **Signatures** (left rail): **Upload signature** with a photo or scan of your handwritten signature, or **Draw one**. Drag a box around the signature on the photo; the paper, shadows and surroundings are removed for you. **Crop** a stored one again, rename or delete it there. |
 | Sign | **Sign**: pick one of **My signatures**, or draw, type or upload one, or add today's date, then click on the page. Drag or resize it afterwards. |
+| Pages as pictures | **Download → Pictures (PNG or JPG)**: choose PNG or JPG, 150, 300 or 600 DPI, and all pages or this page. Several pages come in one zip file. In **Pages**, select pages and click **Pictures** for just those. |
 | Get the file | **Download** saves it under the name shown in its tab (double-click the tab or press F2 to change it). Choose **Compressed** for the smallest file. Your original is not changed. |
 | Edit a locked PDF | Open it and enter its password once. The edited copy opens without one. |
 | Keep a PDF to edit later | Click **Save**. It appears under **Saved PDFs**, where you can open, rename, download or delete it. |

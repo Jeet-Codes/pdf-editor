@@ -52,6 +52,11 @@
   <symbol id="i-fileplus" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/></symbol>
   <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></symbol>
   <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></symbol>
+  <symbol id="i-fliph" viewBox="0 0 24 24"><path d="m3 7 5 5-5 5V7"/><path d="m21 7-5 5 5 5V7"/><path d="M12 20v2"/><path d="M12 14v2"/><path d="M12 8v2"/><path d="M12 2v2"/></symbol>
+  <symbol id="i-flipv" viewBox="0 0 24 24"><path d="m17 3-5 5-5-5h10"/><path d="m17 21-5-5-5 5h10"/><path d="M4 12H2"/><path d="M10 12H8"/><path d="M16 12h-2"/><path d="M22 12h-2"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/></symbol>
+  <symbol id="i-images" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="18" rx="1.5"/><rect x="13" y="3" width="8" height="18" rx="1.5"/><path d="m5 16 2-3 2 3"/><path d="m15 16 2-3 2 3"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol>
 </svg>
@@ -122,11 +127,18 @@
           <dt>Status</dt><dd id="dSaved"></dd>
           <dt>Security</dt><dd id="dSecurity"></dd>
         </dl>
+        <h3>Pictures</h3>
+        <div class="docpics">
+          <button id="docEditPage" class="ghost outline" title="Crop, brighten or straighten the scan or photo that fills this page" hidden><svg class="ic"><use href="#i-sliders"/></svg>Edit this page's picture</button>
+          <button id="docJoin" class="ghost outline"><svg class="ic"><use href="#i-images"/></svg>Join pictures into one</button>
+          <button id="docAddPages" class="ghost outline"><svg class="ic"><use href="#i-fileplus"/></svg>Add pictures as pages</button>
+        </div>
         <h3>Shortcuts</h3>
         <ul class="keys">
           <li><span>Edit</span><kbd>V</kbd></li>
           <li><span>Add text</span><kbd>T</kbd></li>
           <li><span>Add photo</span><kbd>I</kbd></li>
+          <li><span>Duplicate photo</span><kbd>Ctrl+D</kbd></li>
           <li><span>Select area</span><kbd>S</kbd></li>
           <li><span>Erase area</span><kbd>E</kbd></li>
           <li><span>Find and replace</span><kbd>Ctrl+F</kbd></li>
@@ -185,6 +197,7 @@
 
       <div id="imagebar" class="pbar" hidden>
         <h3>Photo</h3>
+        <button id="iEdit" class="primary wide"><svg class="ic"><use href="#i-sliders"/></svg>Edit picture</button>
         <div class="pair">
           <label class="stack">Width (cm) <input id="iWidth" type="number" min="0.2" step="0.1" aria-label="Photo width in centimetres"></label>
           <label class="stack">Height (cm) <input id="iHeight" type="number" min="0.2" step="0.1" aria-label="Photo height in centimetres"></label>
@@ -210,6 +223,18 @@
             <button class="seg" id="iRotR" title="Turn right (R)"><svg class="ic"><use href="#i-rotate"/></svg>Right</button>
           </div>
         </div>
+        <div class="stack">Mirror
+          <div class="segment" role="group" aria-label="Mirror photo">
+            <button class="seg" id="iFlipH" title="Swap left and right"><svg class="ic"><use href="#i-fliph"/></svg>Sideways</button>
+            <button class="seg" id="iFlipV" title="Swap top and bottom"><svg class="ic"><use href="#i-flipv"/></svg>Upside down</button>
+          </div>
+        </div>
+        <div class="stack">Layer
+          <div class="segment" role="group" aria-label="Photo layer">
+            <button class="seg" id="iFront" title="In front of everything on the page">To front</button>
+            <button class="seg" id="iBack" title="Behind the text and other pictures">To back</button>
+          </div>
+        </div>
         <div class="stack">Nudge
           <div class="nudge" role="group" aria-label="Move photo a little">
             <button class="seg" data-nudge="0,-1" style="grid-area:u" aria-label="Move up"><svg class="ic"><use href="#i-up"/></svg></button>
@@ -219,8 +244,12 @@
           </div>
         </div>
         <p class="hint">Drag the photo to move it, or its handles to resize. Arrow keys nudge it (Shift for bigger steps); R turns it.</p>
+        <button id="iMerge" class="ghost outline wide"><svg class="ic"><use href="#i-layers"/></svg><span>Merge with other pictures</span></button>
+        <p id="iMergeHint" class="hint" aria-live="polite" hidden></p>
         <div class="actions">
-          <button id="iDone" class="primary wide"><svg class="ic"><use href="#i-check"/></svg>Done</button>
+          <button id="iDone" class="ghost outline wide"><svg class="ic"><use href="#i-check"/></svg>Done</button>
+          <button id="iCopy" class="ghost outline" title="Make a copy (Ctrl+D)">Duplicate</button>
+          <button id="iSave" class="ghost outline" title="Download this picture as a file">Save as file</button>
           <button id="iReplace" class="ghost outline">Replace</button>
           <button id="iDelete" class="ghost danger"><svg class="ic"><use href="#i-trash"/></svg>Delete</button>
         </div>
@@ -266,6 +295,7 @@
         <button id="orgRotate" class="ghost outline" disabled><svg class="ic"><use href="#i-rotate"/></svg>Rotate</button>
         <button id="orgDup" class="ghost outline" disabled><svg class="ic"><use href="#i-copy"/></svg>Duplicate</button>
         <button id="orgExtract" class="ghost outline" data-tip="Download the selected pages as a new PDF" disabled><svg class="ic"><use href="#i-download"/></svg>Extract</button>
+        <button id="orgImages" class="ghost outline" data-tip="Download the selected pages as PNG or JPG pictures" disabled><svg class="ic"><use href="#i-image"/></svg>Pictures</button>
         <button id="orgSplit" class="ghost outline" data-tip="Download each selected page as its own PDF, in one zip file" disabled><svg class="ic"><use href="#i-scissors"/></svg>Split</button>
         <button id="orgDelete" class="ghost danger" disabled><svg class="ic"><use href="#i-trash"/></svg>Delete</button>
       </div>
@@ -290,7 +320,8 @@
         <p>Change the existing text, add new text and add photos.</p>
         <div class="landingbtns">
           <button id="landingOpen" class="primary big">Choose PDFs</button>
-          <button id="landingCombine" class="ghost outline big"><svg class="ic"><use href="#i-fileplus"/></svg>Combine PDFs</button>
+          <button id="landingCombine" class="ghost outline big"><svg class="ic"><use href="#i-fileplus"/></svg>Combine PDFs and pictures</button>
+          <button id="landingJoin" class="ghost outline big"><svg class="ic"><use href="#i-images"/></svg>Join pictures</button>
         </div>
         <p class="small">or drop them here. Each one opens in its own tab. Locked PDFs work too.</p>
       </div>
@@ -298,7 +329,7 @@
         <li><svg class="ic"><use href="#i-pencil"/></svg><div><b>Edit real text</b><span>Keeps the original font and size</span></div></li>
         <li><svg class="ic"><use href="#i-select"/></svg><div><b>Move or copy areas</b><span>On the same page or another one</span></div></li>
         <li><svg class="ic"><use href="#i-scan"/></svg><div><b>Read scanned pages</b><span>Makes their words editable</span></div></li>
-        <li><svg class="ic"><use href="#i-grid"/></svg><div><b>Combine and reorder</b><span>Join saved or new PDFs, then arrange every page</span></div></li>
+        <li><svg class="ic"><use href="#i-grid"/></svg><div><b>Combine and reorder</b><span>Join PDFs and pictures, then arrange every page</span></div></li>
         <li><svg class="ic"><use href="#i-unlock"/></svg><div><b>Unlock and edit</b><span>Enter the password once, then edit freely</span></div></li>
         <li><svg class="ic"><use href="#i-lock"/></svg><div><b>Private by design</b><span>Your files stay on this computer</span></div></li>
       </ul>
@@ -350,9 +381,10 @@
 </div>
 
 <input id="filePdf" type="file" accept="application/pdf,.pdf" multiple hidden>
-<input id="fileImg" type="file" accept="image/*" hidden>
+<input id="fileImg" type="file" accept="image/*" multiple hidden>
+<input id="fileJoin" type="file" accept="image/*" multiple hidden>
 <input id="fileMerge" type="file" accept="application/pdf,.pdf" hidden>
-<input id="fileCombine" type="file" accept="application/pdf,.pdf" multiple hidden>
+<input id="fileCombine" type="file" accept="application/pdf,.pdf,image/*" multiple hidden>
 <input id="fileSign" type="file" accept="image/*" hidden>
 <input id="fileSigStore" type="file" accept="image/*" multiple hidden>
 <div id="busy" role="status" hidden><span class="spin"></span><span id="busyText">Working…</span></div>
@@ -455,18 +487,99 @@
   </div>
 </dialog>
 
+<dialog id="picDialog" aria-labelledby="picTitle">
+  <h2 id="picTitle">Edit picture</h2>
+  <div class="picgrid">
+    <div class="picleft">
+      <div class="picstage"><canvas id="picCanvas" aria-label="Your picture. Drag a box to crop it."></canvas></div>
+      <div class="picnote"><span class="hint">Drag on the picture to crop it.</span><span id="picSize" class="hint"></span></div>
+    </div>
+    <div class="pictools">
+      <div class="btnrow picturn" role="group" aria-label="Turn and mirror">
+        <button id="picRotL" class="fmt" title="Turn left" aria-label="Turn left"><svg class="ic flip"><use href="#i-rotate"/></svg></button>
+        <button id="picRotR" class="fmt" title="Turn right" aria-label="Turn right"><svg class="ic"><use href="#i-rotate"/></svg></button>
+        <button id="picFlipH" class="fmt" title="Mirror sideways" aria-label="Mirror sideways"><svg class="ic"><use href="#i-fliph"/></svg></button>
+        <button id="picFlipV" class="fmt" title="Mirror upside down" aria-label="Mirror upside down"><svg class="ic"><use href="#i-flipv"/></svg></button>
+      </div>
+      <label class="adj"><span>Straighten</span><input type="range" data-adj="angle" min="-15" max="15" step="0.5" value="0"><output></output></label>
+      <label class="stack">Crop to <select id="picRatio">
+        <option value="free">Any size</option><option value="1:1">Square</option><option value="35:45">ID photo (35 × 45 mm)</option>
+        <option value="4:3">4 : 3</option><option value="3:4">3 : 4</option><option value="16:9">16 : 9</option></select></label>
+      <div class="stack">Shape
+        <div class="segment" role="group" aria-label="Shape">
+          <button class="seg" data-shape="rect">Straight</button><button class="seg" data-shape="round">Rounded</button><button class="seg" data-shape="circle">Circle</button>
+        </div>
+      </div>
+      <div class="stack">Look
+        <div class="segment" role="group" aria-label="Look">
+          <button class="seg" data-look="none">Original</button><button class="seg" data-look="auto" title="Corrects dull or dark pictures">Auto fix</button><button class="seg" data-look="grey">Grey</button><button class="seg" data-look="bw" title="Black and white only">B&amp;W</button>
+        </div>
+      </div>
+      <label class="adj"><span>Brightness</span><input type="range" data-adj="bright" min="-100" max="100" step="1" value="0"><output></output></label>
+      <label class="adj"><span>Contrast</span><input type="range" data-adj="contrast" min="-100" max="100" step="1" value="0"><output></output></label>
+      <label class="adj"><span>Colour</span><input type="range" data-adj="colour" min="-100" max="100" step="1" value="0"><output></output></label>
+      <label class="adj"><span>Sharpness</span><input type="range" data-adj="sharp" min="0" max="100" step="1" value="0"><output></output></label>
+      <label class="adj"><span>Opacity</span><input type="range" data-adj="opacity" min="5" max="100" step="1" value="100"><output></output></label>
+      <label class="check"><input id="picBg" type="checkbox"> Remove plain background</label>
+      <div id="picBgOpts" hidden>
+        <label class="adj"><span>Strength</span><input type="range" data-adj="bgTol" min="0" max="100" step="1" value="25"><output></output></label>
+        <label class="check"><input id="picBgInside" type="checkbox"> Clear enclosed areas too</label>
+      </div>
+    </div>
+  </div>
+  <div class="row">
+    <button id="picOk" class="primary"><svg class="ic"><use href="#i-check"/></svg><span>Apply</span></button>
+    <button id="picCancel" class="ghost outline">Cancel</button>
+    <span class="grow"></span>
+    <button id="picReset" class="ghost">Start again</button>
+  </div>
+</dialog>
+
+<dialog id="joinDialog" aria-labelledby="joinTitle">
+  <h2 id="joinTitle">Join pictures</h2>
+  <p class="muted">Put several pictures together as one, such as the front and back of a card.</p>
+  <ol id="joinList" class="combinelist" aria-label="Pictures to join"></ol>
+  <p id="joinEmpty" class="combineempty">No pictures added yet.</p>
+  <div class="cropopts"><button id="joinUpload" class="ghost outline"><svg class="ic"><use href="#i-upload"/></svg>Add pictures</button></div>
+  <div id="joinOpts" class="imgopts">
+    <div class="stack">Arrange
+      <div class="segment" role="group" aria-label="Arrange">
+        <button class="seg" data-join="row">Side by side</button><button class="seg" data-join="column">Stacked</button><button class="seg" data-join="grid">Grid</button><button class="seg" data-join="separate" id="joinSeparate" title="Add each one to the page as its own picture">Keep separate</button>
+      </div>
+    </div>
+    <div id="joinLook" class="joinlook">
+      <label class="adj"><span>Gap</span><input id="joinGap" type="range" min="0" max="20" value="2"><output id="joinGapVal"></output></label>
+      <label class="adj short"><span>Columns</span><input id="joinCols" type="number" min="1" max="10" value="2"></label>
+      <label class="check"><input id="joinClear" type="checkbox"> See-through background</label>
+    </div>
+    <div id="joinStage" class="picstage"><canvas id="joinCanvas" aria-label="How the joined picture will look"></canvas></div>
+  </div>
+  <div class="row">
+    <button id="joinAdd" class="primary"><svg class="ic"><use href="#i-check"/></svg><span>Add to page</span></button>
+    <button id="joinPdf" class="primary"><svg class="ic"><use href="#i-file"/></svg><span>Open as PDF</span></button>
+    <button id="joinDownload" class="ghost outline"><svg class="ic"><use href="#i-download"/></svg><span>Download JPG</span></button>
+    <button id="joinCancel" class="ghost outline">Cancel</button>
+  </div>
+</dialog>
+
 <dialog id="combineDialog" aria-labelledby="combineTitle">
-  <h2 id="combineTitle">Combine PDFs</h2>
-  <p id="combineHint" class="muted">Add PDFs from Saved PDFs, upload new ones, or both. They are joined in this order, and you can rearrange every page afterwards.</p>
-  <ol id="combineList" class="combinelist" aria-label="PDFs to combine"></ol>
-  <p id="combineEmpty" class="combineempty">No PDFs added yet.</p>
+  <h2 id="combineTitle">Combine PDFs and pictures</h2>
+  <p id="combineHint" class="muted">Add PDFs and pictures. They are joined in this order, and you can rearrange every page afterwards.</p>
+  <ol id="combineList" class="combinelist" aria-label="Files to combine"></ol>
+  <p id="combineEmpty" class="combineempty">Nothing added yet.</p>
   <div class="cropopts">
-    <button id="combineUpload" class="ghost outline"><svg class="ic"><use href="#i-upload"/></svg>Upload PDFs</button>
+    <button id="combineUpload" class="ghost outline"><svg class="ic"><use href="#i-upload"/></svg>Upload PDFs or pictures</button>
     <button id="combineSaved" class="ghost outline" aria-expanded="false"><svg class="ic"><use href="#i-bookmark"/></svg>From Saved PDFs</button>
   </div>
   <div id="combinePicker" class="combinepicker" hidden>
     <div class="searchwrap"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input id="combineSearch" type="search" placeholder="Search by name" aria-label="Search saved PDFs"></div>
     <div id="combinePick" class="combinepick" role="list"></div>
+  </div>
+  <div id="combineFit" class="stack" hidden>Pages for pictures
+    <div class="segment" role="group" aria-label="Pages for pictures">
+      <button class="seg" data-fit="a4">A4 page</button>
+      <button class="seg" data-fit="picture">Same shape as the picture</button>
+    </div>
   </div>
   <div class="row">
     <button id="combineGo" class="primary"><svg class="ic"><use href="#i-check"/></svg><span>Combine</span></button>
@@ -479,6 +592,29 @@
     <h2 id="exportTitle">Download a copy</h2>
     <label class="choice"><input type="radio" name="exp" value="standard" checked><span><b>Standard</b><small>Best if you'll edit it again later. Larger file.</small></span></label>
     <label class="choice"><input type="radio" name="exp" value="compressed"><span><b>Compressed</b><small>Smallest file, good for email. Photos are slightly reduced.</small></span></label>
+    <label class="choice"><input type="radio" name="exp" value="images"><span><b>Pictures (PNG or JPG)</b><small>Each page as a high-resolution picture. Several pages come in one zip file.</small></span></label>
+    <div id="imgOpts" class="imgopts" hidden>
+      <div class="stack">Format
+        <div class="segment" role="radiogroup" aria-label="Picture format">
+          <button type="button" class="seg" data-ifmt="png" title="Sharpest text and lines, larger files">PNG</button>
+          <button type="button" class="seg" data-ifmt="jpg" title="Smaller files, best for photos and scans">JPG</button>
+        </div>
+      </div>
+      <div class="stack">Resolution
+        <div class="segment" role="radiogroup" aria-label="Resolution">
+          <button type="button" class="seg" data-idpi="150">150 DPI<small>Screen</small></button>
+          <button type="button" class="seg" data-idpi="300">300 DPI<small>Print</small></button>
+          <button type="button" class="seg" data-idpi="600">600 DPI<small>Very high</small></button>
+        </div>
+      </div>
+      <div class="stack">Pages
+        <div class="segment" role="radiogroup" aria-label="Which pages">
+          <button type="button" class="seg" data-ipages="all">All pages</button>
+          <button type="button" class="seg" data-ipages="current">This page</button>
+        </div>
+      </div>
+      <p id="imgSize" class="hint"></p>
+    </div>
     <div class="row">
       <button value="ok" class="primary"><svg class="ic"><use href="#i-download"/></svg>Download</button>
       <button value="cancel" class="ghost outline" formnovalidate>Cancel</button>
@@ -491,5 +627,6 @@
   <ul id="palList" role="listbox" aria-label="Actions"></ul>
 </dialog>
 <script src="/static/app.js"></script>
+<script src="/static/pictures.js"></script>
 </body>
 </html>

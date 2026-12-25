@@ -18,7 +18,7 @@ import webbrowser
 import fitz
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
-from engine import Document, EditError, PasswordRequired
+from engine import Document, EditError, PasswordRequired, picture_to_pdf
 
 PORT = int(os.environ.get("PDF_EDITOR_PORT", 8765))
 # The Docker image listens on 0.0.0.0 inside the container; run it with -p 127.0.0.1:8765:8765.
@@ -180,6 +180,11 @@ def library_bytes(item_id):
             return meta, doc.tobytes(garbage=3, deflate=True, deflate_fonts=True, deflate_images=False)
 
 
+def is_picture(data):
+    return (data[:2] == b"\xff\xd8" or data[:4] in (b"\x89PNG", b"GIF8", b"II*\0", b"MM\0*")
+            or data[:2] == b"BM" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"))
+
+
 def incoming_pdf():
     """The PDF sent with a request: an upload, or one from Saved PDFs by its id.
     Reading saved ones here keeps them away from browser download managers."""
@@ -194,7 +199,10 @@ def incoming_pdf():
     data = upload.read()
     if not data:
         raise EditError(f"{upload.filename or 'That file'} arrived empty. Please try again.")
-    return data, upload.filename or "document.pdf"
+    name = upload.filename or "document.pdf"
+    if b"%PDF-" not in data[:1024] and is_picture(data):  # a photo becomes a page of its own
+        return picture_to_pdf(data, request.form.get("fit", "a4")), os.path.splitext(name)[0] + ".pdf"
+    return data, name
 
 
 @app.post("/api/open")
@@ -454,6 +462,14 @@ def operation():
             d.move_image(page, b["id"], b["rect"])
         elif kind == "rotate_image":
             d.rotate_image(page, b["id"], b.get("degrees", 90))
+        elif kind == "flip_image":
+            d.flip_image(page, b["id"], "v" if b.get("axis") == "v" else "h")
+        elif kind == "duplicate_image":
+            d.duplicate_image(page, b["id"], b["rect"])
+        elif kind == "layer_image":
+            d.layer_image(page, b["id"], "back" if b.get("where") == "back" else "front")
+        elif kind == "merge_images":
+            d.merge_images(page, b["ids"])
         elif kind == "delete_image":
             d.delete_image(page, b["id"])
         elif kind == "erase":
@@ -490,6 +506,25 @@ def operation():
         return state()
 
 
+@app.get("/api/image")
+def image_get():
+    """One picture from a page: as a PNG to edit, or as a file to keep."""
+    try:
+        page, image_id = int(request.args["page"]), int(request.args["id"])
+    except (KeyError, ValueError) as exc:
+        raise EditError("That image could not be found.") from exc
+    with lock:
+        d = need_doc()
+        if request.args.get("download") == "1":
+            data, ext = d.image_file(page, image_id)
+            name = f"{os.path.splitext(d.name)[0]}_picture_{page + 1}-{image_id + 1}.{ext}"
+            return send_file(io.BytesIO(data), mimetype="image/jpeg" if ext == "jpg" else "image/png",
+                             as_attachment=True, download_name=name)
+        resp = send_file(io.BytesIO(d.image_png(page, image_id)), mimetype="image/png")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.post("/api/image")
 def image_op():
     upload = request.files.get("file")
@@ -497,12 +532,12 @@ def image_op():
         raise EditError("No image received.")
     data = upload.read()
     page = int(request.form["page"])
+    rect = [float(request.form[k]) for k in ("x0", "y0", "x1", "y1")] if "x0" in request.form else None
     with lock:
         d = need_doc()
         if "id" in request.form:
-            d.replace_image(page, int(request.form["id"]), data)
+            d.replace_image(page, int(request.form["id"]), data, rect)
         else:
-            rect = [float(request.form[k]) for k in ("x0", "y0", "x1", "y1")]
             d.add_image(page, rect, data)
         remember(d)
         return state()
@@ -566,6 +601,42 @@ def export():
         else:
             name = f"{stem}_pages_{pages_label(pages)}.pdf"
     return send_file(io.BytesIO(data), mimetype="application/pdf", as_attachment=True, download_name=name)
+
+
+@app.get("/api/export_images")
+def export_images():
+    """Pages as PNG or JPG pictures: one picture, or a zip when there are several."""
+    fmt = "jpg" if request.args.get("format") in ("jpg", "jpeg") else "png"
+    try:
+        dpi = int(request.args.get("dpi", 300))
+        pages = [int(x) for x in request.args["pages"].split(",")] if request.args.get("pages") else None
+    except ValueError as exc:
+        raise EditError("Those pages or that resolution aren't valid.") from exc
+    with lock:
+        doc = need_doc()
+        stem = os.path.splitext(doc.name)[0]
+        pages = pages if pages is not None else list(range(doc.doc.page_count))
+        if not pages or any(not 0 <= i < doc.doc.page_count for i in pages):
+            raise EditError("Those pages no longer exist.")
+        if len(pages) == 1:
+            data, used = doc.page_image(pages[0], fmt, dpi)
+            name = f"{stem}.{fmt}" if doc.doc.page_count == 1 else f"{stem}_page_{pages[0] + 1}.{fmt}"
+            resp = send_file(io.BytesIO(data), mimetype="image/png" if fmt == "png" else "image/jpeg",
+                             as_attachment=True, download_name=name)
+        else:
+            buf = io.BytesIO()
+            used = dpi
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:  # pictures are already compressed
+                for i in pages:
+                    data, got = doc.page_image(i, fmt, dpi)
+                    used = min(used, got)
+                    z.writestr(f"{stem}_page_{i + 1:0{len(str(max(pages) + 1))}d}.{fmt}", data)
+            buf.seek(0)
+            label = "all" if len(pages) == doc.doc.page_count else pages_label(sorted(pages))
+            resp = send_file(buf, mimetype="application/zip", as_attachment=True,
+                             download_name=f"{stem}_{fmt}_{label}.zip")
+    resp.headers["X-Image-DPI"] = str(used)
+    return resp
 
 
 def already_running(port):

@@ -1,4 +1,6 @@
-"""End-to-end checks of the engine on real files. Usage: test_engine.py SAMPLE_DIR [extra.pdf ...]"""
+"""End-to-end checks of the engine on real files. Usage: test_engine.py SAMPLE_DIR [extra.pdf ...]
+Set TEST_PART=2/4 to run only the second of four parts; parts can run at the same time,
+each with its own copy of the samples."""
 import os
 import sys
 import traceback
@@ -1024,6 +1026,37 @@ def test_image_cannot_leave_the_page():
     assert box() == [90, 280, 390, 480], box()
 
 
+def test_pages_as_pictures():
+    import io
+    import zipfile
+    server, c = _server()
+    try:
+        doc = fitz.open()
+        for k in range(3):
+            doc.new_page(width=200, height=100).insert_text((20, 50), f"Page {k + 1}", fontsize=20)
+        r = c.post("/api/open", data={"file": (io.BytesIO(doc.tobytes()), "notes.pdf")})
+        tab = r.json["id"]
+        r = c.get(f"/api/export_images?doc={tab}&format=png&dpi=300&pages=1")
+        assert r.status_code == 200 and r.mimetype == "image/png", r.status_code
+        assert "notes_page_2.png" in r.headers["Content-Disposition"], r.headers["Content-Disposition"]
+        pix = fitz.Pixmap(r.data)
+        assert (pix.width, pix.height) in ((833, 417), (834, 417)), (pix.width, pix.height)  # 200 x 100 pt at 300 DPI
+        assert pix.xres == 300, pix.xres
+        r = c.get(f"/api/export_images?doc={tab}&format=jpg&dpi=150")
+        assert r.status_code == 200 and r.mimetype == "application/zip", r.status_code
+        names = zipfile.ZipFile(io.BytesIO(r.data)).namelist()
+        assert names == ["notes_page_1.jpg", "notes_page_2.jpg", "notes_page_3.jpg"], names
+        assert zipfile.ZipFile(io.BytesIO(r.data)).read(names[0])[:3] == b"\xff\xd8\xff", "not a JPG"
+        assert c.get(f"/api/export_images?doc={tab}&pages=7").status_code == 400
+    finally:
+        _cleanup(server)
+    big = fitz.open()
+    big.new_page(width=72 * 40, height=72 * 40)                                   # a 40-inch poster
+    d = Document(big.tobytes(), "poster.pdf")
+    _, used = d.page_image(0, "jpg", 1200)
+    assert used < 1200 and (40 * used) ** 2 <= Document.MAX_IMAGE_PIXELS, used
+
+
 def test_rotate_image():
     src = fitz.open()
     src.new_page(width=400, height=500)
@@ -1153,6 +1186,252 @@ def test_same_font_on_later_pages_reads_back_correctly():
     assert all(line in p.get_text() for p in reread(d))
 
 
+# ---- picture editing and merging
+def _colour(w, h, *quads):
+    """A picture whose four quarters (top left, top right, bottom left, bottom right) have these colours."""
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, w, h), 0)
+    for n, c in enumerate(quads if len(quads) == 4 else quads * 4):
+        x, y = (n % 2) * (w // 2), (n // 2) * (h // 2)
+        pix.set_rect(fitz.IRect(x, y, x + w // 2, y + h // 2), c)
+    return pix
+
+
+R, G, B, Y = (220, 30, 30), (30, 170, 60), (30, 60, 220), (240, 200, 20)
+
+
+def _photo_page(rect=(100, 100, 200, 200), clip=None, cropbox=None, photos=1):
+    """A page with text and photos, optionally each drawn through a crop box as Word and browsers do."""
+    doc = fitz.open()
+    page = doc.new_page(width=500, height=600)
+    page.insert_text((60, 60), "Heading text")
+    for n in range(photos):
+        r = fitz.Rect(rect) + (150 * n, 0, 150 * n, 0)
+        page.insert_image(r, stream=_colour(80 + 2 * n, 80 + 2 * n, R, G, B, Y).tobytes("png"), keep_proportion=False)
+        if clip:
+            xref = page.get_contents()[-1]
+            c = fitz.Rect(clip) + (150 * n, 0, 150 * n, 0)
+            doc.update_stream(xref, f"q {c.x0} {600 - c.y1} {c.width} {c.height} re W n ".encode()
+                              + doc.xref_stream(xref) + b" Q")
+    if cropbox:
+        page.set_cropbox(fitz.Rect(cropbox))
+    return Document(doc.tobytes(), "photo.pdf")
+
+
+def _at(d, x, y, page=0):
+    """The colour shown at a point of the page."""
+    return d.doc[page].get_pixmap(alpha=False).pixel(int(x), int(y))
+
+
+def _near(a, b, tol=12):
+    return all(abs(p - q) <= tol for p, q in zip(a, b))
+
+
+def _corners(d, r):
+    r = fitz.Rect(r)
+    w, h = r.width / 4, r.height / 4
+    seen = [_at(d, x, y) for y in (r.y0 + h, r.y1 - h) for x in (r.x0 + w, r.x1 - w)]
+    name = {R: "R", G: "G", B: "B", Y: "Y"}
+    return "".join(next((n for c, n in name.items() if _near(p, c)), "-") for p in seen)
+
+
+def test_picture_moves_with_its_crop_box():
+    d = _photo_page(clip=(100, 100, 200, 200))
+    d.move_image(0, 0, [250, 300, 350, 400])
+    assert _corners(d, (250, 300, 350, 400)) == "RGBY", "the picture vanished when moved"
+    assert _corners(d, (100, 100, 200, 200)) == "----"
+    d.rotate_image(0, 0, 90)
+    assert _corners(d, (250, 300, 350, 400)) == "BRYG"
+    # A picture cropped to its left half stays cropped when it is moved.
+    d = _photo_page(clip=(100, 100, 150, 200))
+    d.move_image(0, 0, [250, 300, 350, 400])
+    assert _corners(d, (250, 300, 350, 400)) == "R-B-", _corners(d, (250, 300, 350, 400))
+    assert "Heading text" in reread(d)[0].get_text()
+
+
+def test_flip_and_duplicate_image():
+    for box in (None, (20, 30, 480, 590)):
+        for clip in (None, (100, 100, 200, 200)):
+            d = _photo_page(cropbox=box, clip=clip)
+            i = d.layout(0)["images"][0]
+            r = [i[k] for k in ("x0", "y0", "x1", "y1")]
+            d.flip_image(0, 0, "h")
+            assert _corners(d, r) == "GRYB", (box, clip, _corners(d, r))
+            d.flip_image(0, 0, "v")
+            assert _corners(d, r) == "YBGR", (box, clip)
+            to = [r[0] + 120, r[1] + 200, r[0] + 220, r[1] + 300]
+            d.duplicate_image(0, 0, to)
+            assert _corners(d, to) == "YBGR" and _corners(d, r) == "YBGR", (box, clip)
+            assert len(d.layout(0)["images"]) == 2
+            d.undo()
+            assert len(d.layout(0)["images"]) == 1
+
+
+def test_edited_picture_keeps_its_place_and_layer():
+    for clip in (None, (100, 100, 200, 200)):
+        d = _photo_page(rect=(100, 100, 200, 200), clip=clip, photos=2)
+        d.move_image(0, 1, [150, 100, 250, 200])          # the second overlaps the first
+        d.replace_image(0, 0, _colour(40, 40, Y).tobytes("png"), [100, 100, 200, 200])
+        assert _near(_at(d, 125, 150), Y) and _near(_at(d, 160, 110), R), "the edited picture jumped to the front"
+        d.replace_image(0, 0, _colour(40, 20, B).tobytes("png"))   # other proportions: centred in the same place
+        i = d.layout(0)["images"][0]
+        assert [round(i[k]) for k in ("x0", "y0", "x1", "y1")] == [100, 125, 200, 175], i
+        assert "Heading text" in reread(d)[0].get_text()
+
+
+def test_layers():
+    d = _photo_page(photos=2)
+    d.move_image(0, 1, [150, 100, 250, 200])
+    assert _near(_at(d, 160, 110), R)
+    d.layer_image(0, 0, "front")
+    assert _near(_at(d, 160, 110), G)
+    d.layer_image(0, 1, "back")
+    assert _near(_at(d, 160, 110), R)
+    # Behind text, but never lost behind a scan or a painted page background.
+    doc = fitz.open()
+    p = doc.new_page(width=500, height=600)
+    p.insert_image(p.rect, stream=_colour(100, 120, (250, 250, 240)).tobytes("png"), keep_proportion=False)
+    p.insert_image(fitz.Rect(100, 100, 200, 200), stream=_colour(50, 50, R).tobytes("png"))
+    d = Document(doc.tobytes(), "scan.pdf")
+    d.layer_image(0, 1, "back")
+    assert _near(_at(d, 150, 150), R), "hidden behind the scan"
+    doc = fitz.open()
+    p = doc.new_page(width=500, height=600)
+    p.draw_rect(p.rect, fill=(1, 1, 1), color=(1, 1, 1))
+    p.insert_image(fitz.Rect(100, 100, 200, 200), stream=_colour(50, 50, R).tobytes("png"))
+    d = Document(doc.tobytes(), "white.pdf")
+    try:
+        d.layer_image(0, 0, "back")
+        raise AssertionError("it was hidden without a word")
+    except EditError as e:
+        assert "background" in str(e)
+    assert _near(_at(d, 150, 150), R)
+
+
+def test_merge_pictures_on_a_page():
+    for box in (None, (20, 30, 480, 590)):
+        for clip in (None, (100, 100, 150, 200)):
+            d = _photo_page(cropbox=box, clip=clip, photos=3)
+            d.rotate_image(0, 1, 90)
+            before = d.render(0, 1)
+            d.merge_images(0, [0, 1, 2])
+            images = d.layout(0)["images"]
+            assert len(images) == 1, len(images)
+            assert diff_outside(before, d.render(0, 1), (0, 0, 0, 0)) < 0.004, (box, clip)
+            assert "Heading text" in reread(d)[0].get_text()
+            assert len(reread(d)[0].get_images()) == 1, "the separate pictures are still in the file"
+    try:
+        d.merge_images(0, [0])
+        raise AssertionError("one picture was merged")
+    except EditError:
+        pass
+
+
+def test_see_through_pictures_have_no_dark_edges():
+    # White shapes with clear surroundings, on white: any darker pixel is an outline.
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 403, 301), 1)
+    pix.clear_with()
+    pix.set_rect(fitz.IRect(53, 47, 351, 254), (255, 255, 255, 255))
+    doc = fitz.open()
+    doc.new_page(width=500, height=600)
+    d = Document(doc.tobytes(), "white.pdf")
+    d.add_image(0, [100, 100, 217, 187], pix.tobytes("png"))
+    d.add_image(0, [250, 130, 367, 217], pix.tobytes("png"))
+    for step in ("added", "merged"):
+        for zoom in (0.7, 1, 2.3):
+            assert min(fitz.Pixmap(d.render(0, zoom)).samples) > 248, (step, zoom)
+        if step == "added":
+            d.merge_images(0, [0, 1])
+    seen = fitz.Pixmap(d.image_png(0, 0))
+    assert seen.pixel(1, 1)[3] == 0 and seen.pixel(int(seen.width * .25), int(seen.height * .4))[3] == 255
+
+
+def test_removed_pictures_leave_the_file():
+    d = _photo_page(photos=2)
+    d.delete_image(0, 0)
+    assert len(reread(d)[0].get_images()) == 1
+    d.replace_image(0, 0, _colour(40, 40, Y).tobytes("png"))
+    out = reread(d)
+    sizes = {fitz.Pixmap(out, x).width for x in range(1, out.xref_length()) if out.xref_is_image(x)}
+    assert sizes == {40}, f"an old picture is still inside the file: {sizes}"
+
+
+def test_picture_files():
+    # A photo is handed back exactly as it was stored; an edited view is a PNG that looks the same.
+    jpg = _colour(200, 100, R, G, B, Y).tobytes("jpg")
+    doc = fitz.open()
+    p = doc.new_page()
+    p.insert_image(fitz.Rect(100, 100, 300, 200), stream=jpg)
+    d = Document(doc.tobytes(), "j.pdf")
+    data, ext = d.image_file(0, 0)
+    assert ext == "jpg" and data == jpg
+    d.rotate_image(0, 0, 90)
+    data, ext = d.image_file(0, 0)
+    pix = fitz.Pixmap(data)
+    assert ext == "png" and (pix.width, pix.height) == (100, 200)
+    assert _near(pix.pixel(20, 20), B) and _near(pix.pixel(80, 20), R), (pix.pixel(20, 20), pix.pixel(80, 20))
+    # See-through parts survive.
+    clear = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 40), 1)
+    clear.clear_with()
+    clear.set_rect(fitz.IRect(0, 0, 20, 40), R + (255,))
+    d.add_image(0, [300, 300, 340, 340], clear.tobytes("png"))
+    pix = fitz.Pixmap(d.image_png(0, 1))
+    assert pix.alpha and pix.pixel(30, 20)[3] == 0 and pix.pixel(5, 20)[3] == 255
+
+
+def test_phone_photos_are_upright():
+    import io
+    from PIL import Image, ImageOps
+    src = Image.new("RGB", (120, 80))
+    for n, c in enumerate((R, G, B, Y)):
+        src.paste(c, ((n % 2) * 60, (n // 2) * 40, (n % 2) * 60 + 60, (n // 2) * 40 + 40))
+    for turn in range(1, 9):
+        exif = src.getexif()
+        exif[0x0112] = turn
+        buf = io.BytesIO()
+        src.save(buf, "JPEG", exif=exif, quality=95)
+        want = ImageOps.exif_transpose(Image.open(io.BytesIO(buf.getvalue())))
+        got = fitz.Pixmap(Document._picture(buf.getvalue())[0])
+        assert (got.width, got.height) == want.size, (turn, got.width, got.height, want.size)
+        for fx in (.25, .75):
+            for fy in (.25, .75):
+                x, y = int(want.width * fx), int(want.height * fy)
+                assert _near(got.pixel(x, y), want.getpixel((x, y)), 25), (turn, fx, fy)
+
+
+def test_combine_pictures_and_pdfs():
+    import io
+    server, c = _server()
+    try:
+        wide = _colour(300, 100, R).tobytes("jpg")
+        r = c.post("/api/open", data={"file": (io.BytesIO(wide), "holiday.jpg"), "name": "Combined - holiday"})
+        assert r.status_code == 200 and r.json["name"] == "Combined - holiday.pdf", r.json
+        tab = r.json["id"]
+        assert r.json["pages"][0]["w"] > r.json["pages"][0]["h"], "a wide photo gets a landscape page"
+        tall = _colour(100, 300, B).tobytes("png")
+        r = c.post(f"/api/merge?doc={tab}", data={"file": (io.BytesIO(tall), "id.png"), "at": 1, "fit": "picture"})
+        assert r.status_code == 200 and len(r.json["pages"]) == 2, r.json
+        size = r.json["pages"][1]
+        assert abs(size["h"] / size["w"] - 3) < 0.02, size
+        r = c.post(f"/api/merge?doc={tab}", data={"file": (io.BytesIO(b"hello"), "notes.txt")})
+        assert r.status_code == 400
+        # The picture endpoints.
+        r = c.get(f"/api/image?doc={tab}&page=0&id=0")
+        assert r.status_code == 200 and fitz.Pixmap(r.data).width == 300
+        r = c.get(f"/api/image?doc={tab}&page=0&id=0&download=1")
+        assert ".jpg" in r.headers["Content-Disposition"], r.headers
+        for body in ({"type": "flip_image", "id": 0, "axis": "v"}, {"type": "layer_image", "id": 0, "where": "front"},
+                     {"type": "duplicate_image", "id": 0, "rect": [50, 50, 200, 100]}, {"type": "merge_images", "ids": [0, 1]}):
+            r = c.post(f"/api/op?doc={tab}", json=body | {"page": 0})
+            assert r.status_code == 200, (body, r.json)
+        r = c.post(f"/api/image?doc={tab}", data={"file": (io.BytesIO(tall), "x"), "page": 0, "id": 0,
+                                                  "x0": 100, "y0": 100, "x1": 150, "y1": 250})
+        assert r.status_code == 200, r.json
+        i = c.get(f"/api/page/0/layout?doc={tab}").json["images"]
+        assert len(i) == 1 and [round(i[0][k]) for k in ("x0", "y0", "x1", "y1")] == [100, 100, 150, 250], i
+    finally:
+        _cleanup(server)
+
+
 def test_real_file_any_edit(path=None):
     notes = []
     for path in EXTRA:
@@ -1175,7 +1454,9 @@ def test_real_file_any_edit(path=None):
     return "; ".join(notes)
 
 
-for fn in [v for k, v in list(globals().items()) if k.startswith("test_") and callable(v)]:
+checks = [v for k, v in list(globals().items()) if k.startswith("test_") and callable(v)]
+part, parts = map(int, os.environ.get("TEST_PART", "1/1").split("/"))
+for fn in checks[part - 1::parts]:
     test(fn)
 print()
 for status, name, note in results:

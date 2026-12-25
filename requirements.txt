@@ -1,4 +1,5 @@
 pymupdf>=1.26
 flask>=3.0
+numpy>=2.0
 rapidocr>=3.0
 onnxruntime>=1.20

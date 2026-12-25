@@ -377,10 +377,13 @@ async function deleteItem(item) {
   refreshLibrary();
 }
 
-async function downloadFrom(url) {
-  await withBusy("Preparing your PDF…", async () => {
+async function downloadFrom(url, busyText = "Preparing your PDF…") {
+  await withBusy(busyText, async () => {
     const res = await fetch(url);
-    if (!res.ok) throw new Error("The PDF could not be downloaded.");
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new Error((body && body.error) || "The file could not be downloaded.");
+    }
     const blob = await res.blob();
     const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/.exec(res.headers.get("content-disposition") || "");
     const a = document.createElement("a");
@@ -388,7 +391,9 @@ async function downloadFrom(url) {
     a.download = match ? decodeURIComponent(match[1]) : "edited.pdf";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-    toast(`${a.download} (${sizeLabel(blob.size)}) is in your Downloads folder.`);
+    const dpi = res.headers.get("X-Image-DPI");
+    const note = dpi && /\?.*dpi=(\d+)/.exec(url) && +/dpi=(\d+)/.exec(url)[1] > +dpi ? ` The page is very large, so it was made at ${dpi} DPI.` : "";
+    toast(`${a.download} (${sizeLabel(blob.size)}) is in your Downloads folder.${note}`);
   });
 }
 
@@ -491,6 +496,7 @@ function sizePages() {
 }
 
 function markCurrent(i) {
+  setTimeout(syncPagePicture);
   if (S.currentPage === i && S.pages[i].thumb.classList.contains("current")) { updateStatus(); return; }
   S.currentPage = i;
   updateStatus();
@@ -541,6 +547,7 @@ function place(node, r) {
 
 function drawLayer(p) {
   p.layer.replaceChildren();
+  syncPagePicture();
   const L = p.layout;
   $$(".pagechip", p.node).forEach(n => n.remove());
   L.images.forEach(img => {
@@ -551,6 +558,7 @@ function drawLayer(p) {
     n.onpointerdown = ev => {
       if (S.tool !== "edit") return;
       ev.stopPropagation();
+      if (pickImage(p, img, n, ev)) return;
       commitEditor().then(() => selectImage(p, img, n, ev));
     };
   });
@@ -1046,6 +1054,7 @@ async function applyArea(move) {
 // ------------------------------------------------------------------ images
 function deselect() {
   cancelArea();
+  clearPicks();
   if (!S.selected) return;
   const { pending, p: pp, img: pimg } = S.selected;
   if (pending) {            // a nudge not saved yet: keep it
@@ -1223,7 +1232,7 @@ async function toPdfImage(file) {
 }
 
 async function addImageFile(file, page, point) {
-  let info;
+  let info, rect = null;
   try { info = await toPdfImage(file); } catch (e) { toast(e.message, true); return; }
   const form = new FormData();
   form.append("file", info.blob, "image");
@@ -1232,6 +1241,8 @@ async function addImageFile(file, page, point) {
     form.append("page", S.replaceImage.page);
     form.append("id", S.replaceImage.id);
     page = S.pages[S.replaceImage.page];
+    const was = page.layout && page.layout.images.find(i => i.id === S.replaceImage.id);
+    if (was) rect = [was.x0, was.y0, was.x1, was.y1];
     S.replaceImage = null;
   } else {
     page = page || S.pages[S.currentPage];
@@ -1241,13 +1252,14 @@ async function addImageFile(file, page, point) {
     const cx = point ? point.x : page.w / 2, cy = point ? point.y : page.h / 3;
     const x0 = Math.max(0, Math.min(page.w - w, cx - w / 2));
     const y0 = Math.max(0, Math.min(page.h - h, cy - h / 2));
+    rect = [x0, y0, x0 + w, y0 + h];
     form.append("page", page.index);
     [["x0", x0], ["y0", y0], ["x1", x0 + w], ["y1", y0 + h]].forEach(([k2, v]) => form.append(k2, v));
   }
   await withBusy("Adding photo…", async () => {
     applyState(await api(`/api/image?${docParam()}`, { method: "POST", body: form }));
     setTool("edit");
-    await reselect(page, null);
+    await reselect(page, rect);
     if (!replacing) page.node.scrollIntoView({ behavior: "smooth", block: "nearest" });
   });
 }
@@ -1287,21 +1299,57 @@ async function save() {
 
 const sizeLabel = n => n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
 
+// Choices for pictures, remembered between downloads.
+const imgOpt = { format: "png", dpi: 300, pages: "all" };
+try { Object.assign(imgOpt, JSON.parse(localStorage.getItem("pdfeditor-images") || "{}")); } catch {}
+
+function syncImageOpts() {
+  const d = $("#exportDialog");
+  const images = $('input[name="exp"]:checked', d).value === "images";
+  $("#imgOpts").hidden = !images;
+  $$("#imgOpts [data-ifmt]").forEach(b => { b.classList.toggle("on", b.dataset.ifmt === imgOpt.format); b.setAttribute("aria-checked", b.dataset.ifmt === imgOpt.format); });
+  $$("#imgOpts [data-idpi]").forEach(b => { b.classList.toggle("on", +b.dataset.idpi === imgOpt.dpi); b.setAttribute("aria-checked", +b.dataset.idpi === imgOpt.dpi); });
+  $$("#imgOpts [data-ipages]").forEach(b => { b.classList.toggle("on", b.dataset.ipages === imgOpt.pages); b.setAttribute("aria-checked", b.dataset.ipages === imgOpt.pages); });
+  const multi = S.doc && S.doc.pages.length > 1;
+  $('#imgOpts [data-ipages]').closest(".stack").hidden = !multi;
+  const pages = !multi || imgOpt.pages === "current" ? [Math.min(S.currentPage || 0, S.doc.pages.length - 1)] : S.doc.pages.map((_, i) => i);
+  const info = S.doc.pages[pages[0]];
+  const w = Math.round((info.w || 595) / 72 * imgOpt.dpi), h = Math.round((info.h || 842) / 72 * imgOpt.dpi);
+  $("#imgSize").textContent = `${pages.length === 1 ? "One picture" : `${pages.length} pictures in a zip file`}, about ${w.toLocaleString()} × ${h.toLocaleString()} pixels each.`
+    + (imgOpt.dpi >= 600 && pages.length > 10 ? " This can take a while." : "");
+  $('#exportDialog button[value="ok"]').lastChild.textContent = images ? (pages.length === 1 ? "Download picture" : "Download pictures") : "Download";
+}
+
+function imagesUrl(pages) {
+  try { localStorage.setItem("pdfeditor-images", JSON.stringify(imgOpt)); } catch {}
+  return `/api/export_images?${docParam()}&format=${imgOpt.format}&dpi=${imgOpt.dpi}${pages ? `&pages=${pages.join(",")}` : ""}`;
+}
+
 async function download() {
   await commitEditor();
   const d = $("#exportDialog");
   let kind = "standard";
   try { kind = localStorage.getItem("pdfeditor-export") || "standard"; } catch {}
-  $$('input[name="exp"]', d).forEach(r => { r.checked = r.value === kind; });
+  $$('input[name="exp"]', d).forEach(r => { r.checked = r.value === kind; r.onchange = syncImageOpts; });
+  syncImageOpts();
   d.returnValue = "";
   d.showModal();
   d.onclose = () => {
     if (d.returnValue !== "ok") return;
     const choice = $('input[name="exp"]:checked', d).value;
     try { localStorage.setItem("pdfeditor-export", choice); } catch {}
+    if (choice === "images") {
+      const current = S.doc.pages.length > 1 && imgOpt.pages === "current";
+      downloadFrom(imagesUrl(current ? [Math.min(S.currentPage || 0, S.doc.pages.length - 1)] : null), "Making pictures…");
+      return;
+    }
     downloadFrom(`/api/export?${docParam()}${choice === "compressed" ? "&compress=1" : ""}`);
   };
 }
+
+$$("#imgOpts [data-ifmt]").forEach(b => { b.onclick = () => { imgOpt.format = b.dataset.ifmt; syncImageOpts(); }; });
+$$("#imgOpts [data-idpi]").forEach(b => { b.onclick = () => { imgOpt.dpi = +b.dataset.idpi; syncImageOpts(); }; });
+$$("#imgOpts [data-ipages]").forEach(b => { b.onclick = () => { imgOpt.pages = b.dataset.ipages; syncImageOpts(); }; });
 
 // ------------------------------------------------------------------ wiring
 const keepSelection = e => e.preventDefault();
@@ -1350,8 +1398,9 @@ $("#aPage").onchange = e => {
 $$("#areabar [data-aax]").forEach(b => { b.onclick = () => alignArea(b.dataset.aax, null); });
 $$("#areabar [data-aay]").forEach(b => { b.onclick = () => alignArea(null, b.dataset.aay); });
 $("#fileImg").onchange = e => {
-  const f = e.target.files[0]; e.target.value = "";
-  if (f) addImageFile(f);
+  const all = [...e.target.files], f = all[0]; e.target.value = "";
+  if (all.length > 1 && !S.replaceImage) openJoin(all);
+  else if (f) addImageFile(f);
   else S.replaceImage = null;
 };
 $$(".tool[data-tool]").forEach(b => { b.onclick = () => { commitEditor(); setTool(b.dataset.tool); }; });
@@ -1414,6 +1463,7 @@ window.addEventListener("keydown", ev => {
                   ev.key === "ArrowUp" ? -step : ev.key === "ArrowDown" ? step : 0);
     return;
   }
+  if (S.selected && ctrl && k === "d") { ev.preventDefault(); duplicateSelected(); return; }
   if (S.selected && !ctrl && k === "r") { ev.preventDefault(); rotateSelected(ev.shiftKey ? 270 : 90); return; }
   if (ctrl && k === "z") { ev.preventDefault(); if (ev.shiftKey) $("#redoBtn").click(); else $("#undoBtn").click(); }
   else if (ctrl && k === "y") { ev.preventDefault(); $("#redoBtn").click(); }
@@ -1457,6 +1507,13 @@ window.addEventListener("drop", async ev => {
     for (const img of files.filter(x => x.type.startsWith("image/"))) await storeSignatureFile(img);
     return;
   }
+  const pictures = files.filter(isPicture);
+  if (pictures.length && S.view !== "editor") {          // on Home: pictures become a PDF, one page each
+    await openCombine("new");
+    addToCombine(pictures);
+    return;
+  }
+  if (pictures.length > 1 && S.doc) { openJoin(pictures); return; }
   if (f && f.type.startsWith("image/") && S.doc && S.view === "editor") {
     const node = ev.target.closest && ev.target.closest(".page");
     const page = node ? S.pages[+node.dataset.page] : null;
@@ -1536,6 +1593,8 @@ function paletteActions() {
     ["sign", "Go to My signatures", () => goTo("sigs")],
     ["upload", "Upload a handwritten signature", () => $("#fileSigStore").click()],
     ["upload", "Open a PDF", click("#filePdf")],
+    ["fileplus", "Combine PDFs and pictures", () => openCombine("new")],
+    ["images", "Join pictures into one", () => openJoin()],
     [document.documentElement.dataset.theme === "dark" ? "sun" : "moon", "Switch between light and dark", toggleTheme],
   ];
   S.tabs.filter(t => t !== S.active || S.view !== "editor").forEach(t => list.push(["file", `Go to tab: ${t.name}`, () => activateTab(t)]));
@@ -1564,8 +1623,9 @@ function paletteActions() {
       ["sign", "Sign: draw, type or upload a signature", () => openSign("draw")],
       ["calendar", "Add today's date", () => openSign("date")],
       ["grid", "Organise pages", openOrganizer],
-      ["fileplus", "Add pages from another PDF", click("#orgAdd")],
+      ["fileplus", "Add pages from PDFs or pictures", click("#orgAdd")],
       ["download", "Download compressed copy", () => downloadFrom(`/api/export?${docParam()}&compress=1`)],
+      ["image", "Download pages as PNG or JPG pictures", () => { try { localStorage.setItem("pdfeditor-export", "images"); } catch {} download(); }],
       ["pleft", "Show or hide pages", click("#thumbsToggle")],
       ["pright", "Show or hide details", click("#panelToggle")],
       ["x", "Close this tab", () => closeTab(S.active)],
@@ -2435,7 +2495,7 @@ function syncOrganizer() {
   const n = S.pages.length, k = org.sel.size;
   $("#orgCount").textContent = `${n} page${n === 1 ? "" : "s"}`;
   $("#orgSel").textContent = k ? `${k} page${k === 1 ? "" : "s"} selected` : "Click pages to select them.";
-  ["#orgRotate", "#orgDup", "#orgExtract", "#orgSplit", "#orgDelete"].forEach(id => { $(id).disabled = !k; });
+  ["#orgRotate", "#orgDup", "#orgExtract", "#orgImages", "#orgSplit", "#orgDelete"].forEach(id => { $(id).disabled = !k; });
   $("#orgAll").textContent = k === n ? "Select none" : "Select all";
   $$(".orgcard").forEach(c => {
     const on = org.sel.has(+c.dataset.page);
@@ -2564,6 +2624,7 @@ $("#orgDelete").onclick = async () => {
   if (sure !== null) arrange(allPages().filter(i => !org.sel.has(i)), []);
 };
 $("#orgExtract").onclick = () => downloadFrom(`/api/export?${docParam()}&pages=${selected().join(",")}`);
+$("#orgImages").onclick = () => downloadFrom(imagesUrl(selected()), "Making pictures…");
 $("#orgSplit").onclick = () => downloadFrom(`/api/export?${docParam()}&pages=${selected().join(",")}&split=1`);
 $("#orgAdd").onclick = () => { if (S.view === "editor" && S.doc) openCombine("add"); };
 $("#fileMerge").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) mergeFile(f); };
@@ -2581,7 +2642,7 @@ api("/api/tabs").then(async ({ tabs }) => {
 // ------------------------------------------------------------------ combine PDFs
 // Join PDFs from Saved PDFs and uploads into a new document ("new"), or add them to
 // the open one ("add"); the page organiser then opens so every page can be arranged.
-const combine = { mode: "new", items: [] };
+const combine = { mode: "new", items: [], fit: "a4" };
 
 function passwordFor(name, wrong) {
   return new Promise(resolve => {
@@ -2594,10 +2655,10 @@ function passwordFor(name, wrong) {
 async function openCombine(mode) {
   combine.mode = mode;
   combine.items = [];
-  $("#combineTitle").textContent = mode === "add" ? "Add PDFs to this document" : "Combine PDFs";
+  $("#combineTitle").textContent = mode === "add" ? "Add PDFs or pictures as pages" : "Combine PDFs and pictures";
   $("#combineHint").textContent = mode === "add"
-    ? "Their pages go after the selected pages, or at the end. Add from Saved PDFs, upload new ones, or both."
-    : "Add PDFs from Saved PDFs, upload new ones, or both. They are joined in this order, and you can rearrange every page afterwards.";
+    ? "They go after the selected pages, or at the end. Each picture becomes a page."
+    : "Add PDFs and pictures. They are joined in this order, and you can rearrange every page afterwards. Each picture becomes a page.";
   $("#combineGo span").textContent = mode === "add" ? "Add pages" : "Combine";
   $("#combineSearch").value = "";
   $("#combinePicker").hidden = true;
@@ -2610,13 +2671,20 @@ async function openCombine(mode) {
 function renderCombine() {
   const list = combine.items;
   $("#combineEmpty").hidden = !!list.length;
-  const need = combine.mode === "add" ? 1 : 2;
+  const pictures = list.some(i => i.picture);
+  const need = combine.mode === "add" || pictures ? 1 : 2;       // one picture alone can become a PDF
+  $("#combineFit").hidden = !pictures;
+  $$("#combineFit [data-fit]").forEach(b => { b.classList.toggle("on", b.dataset.fit === combine.fit); b.setAttribute("aria-pressed", b.dataset.fit === combine.fit); });
+  if (combine.mode === "new") $("#combineGo span").textContent = list.length === 1 && pictures ? "Make PDF" : "Combine";
   $("#combineGo").disabled = list.length < need;
   $("#combineList").replaceChildren(...list.map((it, i) => {
     const li = el("li");
     if (it.id) {
       const img = el("img", "", li); img.alt = "";
       img.src = `/api/library/${it.id}/thumb.png?t=${it.time || 0}`;
+    } else if (it.picture) {
+      const img = el("img", "pic", li); img.alt = "";
+      img.src = it.url;
     } else {
       el("span", "fileic", li).innerHTML = icon("file");
     }
@@ -2624,7 +2692,7 @@ function renderCombine() {
     el("b", "", nm).textContent = it.name;
     el("span", "", nm).textContent = it.id
       ? `${it.saved ? "Saved" : "Recent"} · ${it.pages} page${it.pages === 1 ? "" : "s"}`
-      : `Uploaded · ${sizeLabel(it.file.size)}`;
+      : `${it.picture ? "Picture" : "Uploaded"} · ${sizeLabel(it.file.size)}`;
     const btn = (iconName, label, fn, disabled, cls) => {
       const b = el("button", cls || "", li); b.innerHTML = icon(iconName); b.title = label; b.setAttribute("aria-label", label);
       b.disabled = disabled; b.onclick = fn;
@@ -2669,6 +2737,7 @@ function renderCombinePick() {
 function combineForm(item, pw, extra) {
   const form = new FormData();
   if (item.id) form.append("library", item.id); else form.append("file", item.file);
+  if (item.picture) form.append("fit", combine.fit);
   if (pw) form.append("password", pw);
   for (const [k, v] of Object.entries(extra || {})) form.append(k, v);
   return form;
@@ -2704,7 +2773,8 @@ async function runCombine() {
       const file = { name: item.name };
       if (mode === "new" && !state) {
         // The first PDF becomes a new document, under a name of its own.
-        const name = `Combined - ${item.name.replace(/\.pdf$/i, "")}`;
+        const stem = item.name.replace(/\.[a-z0-9]{2,5}$/i, "");
+        const name = items.length === 1 ? stem : `Combined - ${stem}`;
         state = await sendWithPassword(file, pw =>
           api("/api/open", { method: "POST", body: combineForm(item, pw, { name }) }));
         if (!state) { skipped.push(item.name); continue; }
@@ -2728,6 +2798,7 @@ async function runCombine() {
     if (--busyCount === 0) $("#busy").hidden = true;
   }
   if (!state) return;
+  if (mode === "new" && S.pages.length === 1) return;      // a single page: nothing to arrange
   if ($("#organizer").hidden) openOrganizer();
   if (mode === "add") org.sel = new Set(Array.from({ length: added }, (_, i) => firstAt + i));
   syncOrganizer();
@@ -2739,12 +2810,21 @@ async function runCombine() {
 
 $("#landingCombine").onclick = () => openCombine("new");
 $("#combineUpload").onclick = () => $("#fileCombine").click();
-$("#fileCombine").onchange = e => {
-  const files = [...e.target.files].filter(f => /\.pdf$/i.test(f.name) || f.type === "application/pdf");
-  e.target.value = "";
-  for (const f of files) combine.items.push({ file: f, name: f.name });
+async function addToCombine(files) {
+  for (const f of files) {
+    if (/\.pdf$/i.test(f.name) || f.type === "application/pdf") combine.items.push({ file: f, name: f.name });
+    else if (isPicture(f)) {
+      try {
+        const { blob } = await toPdfImage(f);
+        combine.items.push({ file: blob, name: f.name, picture: true, url: URL.createObjectURL(blob) });
+      } catch { toast(`${f.name} can't be opened as a picture. Please use JPG, PNG or WebP.`, true); }
+    } else toast(`${f.name} isn't a PDF or a picture.`, true);
+  }
   renderCombine();
-};
+}
+$("#fileCombine").onchange = e => { const files = [...e.target.files]; e.target.value = ""; addToCombine(files); };
+$$("#combineFit [data-fit]").forEach(b => { b.onclick = () => { combine.fit = b.dataset.fit; renderCombine(); }; });
+$("#combineDialog").addEventListener("close", () => setTimeout(() => combine.items.forEach(i => i.url && URL.revokeObjectURL(i.url)), 60000));
 $("#combineSaved").onclick = () => {
   const open = $("#combinePicker").hidden;
   $("#combinePicker").hidden = !open;

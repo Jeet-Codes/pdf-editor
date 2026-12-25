@@ -306,6 +306,50 @@ def closest_by_metrics(spans, default, bold, italic):
 
 
 # ----------------------------------------------------------------- the document
+def exif_orientation(data: bytes) -> int:
+    """How a JPEG says it should be turned: 1 (as it is) to 8, as cameras write it."""
+    at = 2
+    while at + 4 <= len(data) and data[at] == 0xFF:
+        marker, size = data[at + 1], int.from_bytes(data[at + 2:at + 4], "big")
+        if marker == 0xDA or size < 2:
+            break
+        body = data[at + 4:at + 2 + size]
+        if marker == 0xE1 and body[:6] == b"Exif\0\0":
+            tiff = body[6:]
+            order = "little" if tiff[:2] == b"II" else "big"
+            num = lambda o, n: int.from_bytes(tiff[o:o + n], order)
+            ifd = num(4, 4)
+            for i in range(num(ifd, 2)):
+                if num(ifd + 2 + i * 12, 2) == 0x0112:
+                    value = num(ifd + 2 + i * 12 + 8, 2)
+                    return value if 1 <= value <= 8 else 1
+            return 1
+        at += 2 + size
+    return 1
+
+
+def picture_to_pdf(data: bytes, fit: str = "a4") -> bytes:
+    """A one-page PDF holding a picture: centred on A4 with a small margin ("a4"),
+    or on a page exactly its shape ("picture")."""
+    data, w, h = Document._picture(data)
+    doc = fitz.open()
+    try:
+        long, short = 841.89, 595.28
+        if fit == "picture":
+            k = long / max(w, h)
+            page = doc.new_page(width=max(w * k, 3), height=max(h * k, 3))
+            rect = page.rect
+        else:
+            page = doc.new_page(width=long if w > h else short, height=short if w > h else long)
+            k = min((page.rect.width - 56) / w, (page.rect.height - 56) / h)
+            cx, cy = page.rect.width / 2, page.rect.height / 2
+            rect = fitz.Rect(cx - w * k / 2, cy - h * k / 2, cx + w * k / 2, cy + h * k / 2)
+        Document._insert(page, rect, data)
+        return doc.tobytes(deflate=True)
+    finally:
+        doc.close()
+
+
 class Document:
     def __init__(self, data: bytes, name: str, password: str | None = None):
         doc = fitz.open(stream=data, filetype="pdf")
@@ -494,6 +538,23 @@ class Document:
                                  clean=True, use_objstms=1)
         finally:
             clone.close()
+
+    MAX_IMAGE_PIXELS = 120_000_000  # about 11000 x 11000: more would exhaust memory
+
+    def page_image(self, index, fmt="png", dpi=300):
+        """One page as a picture, at the given dots per inch. Very large pages are drawn
+        at the highest resolution that stays within MAX_IMAGE_PIXELS. Returns
+        (bytes, dpi actually used)."""
+        page = self._page(index)
+        dpi = max(36, min(1200, int(dpi)))
+        area_in = (page.rect.width / 72) * (page.rect.height / 72)
+        if area_in * dpi * dpi > self.MAX_IMAGE_PIXELS:
+            dpi = int((self.MAX_IMAGE_PIXELS / max(area_in, 1e-6)) ** 0.5)
+        pix = page.get_pixmap(dpi=dpi, alpha=False, annots=True)
+        pix.set_dpi(dpi, dpi)
+        if fmt == "jpg":
+            return pix.tobytes("jpg", jpg_quality=92), dpi
+        return pix.tobytes("png"), dpi
 
     def _page(self, index: int) -> fitz.Page:
         if not 0 <= index < self.doc.page_count:
@@ -1392,47 +1453,153 @@ class Document:
                              line_height=size * 1.2, align=align, wrap=True)
         return self.run(op, index)
 
-    def _image_edit_stream(self, page, image, replacement):
-        """Rewrite one image's drawing command in the page content, keeping its
-        position in the stacking order. Returns False if it is not reachable."""
-        xref = image["_xref"]
+    # Content-stream operators that change how later drawing looks. Replaying them
+    # rebuilds the state at any point of a page.
+    _STATE_OPS = {b"cm", b"w", b"J", b"j", b"M", b"d", b"ri", b"i", b"gs", b"CS", b"cs", b"SC", b"SCN", b"sc",
+                  b"scn", b"G", b"g", b"RG", b"rg", b"K", b"k", b"Tc", b"Tw", b"Tz", b"TL", b"Tf", b"Tr", b"Ts"}
+    _PATH_OPS = {b"m", b"l", b"c", b"v", b"y", b"h", b"re"}
+    _PAINT_OPS = {b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"n"}
+    _TOKEN = re.compile(
+        rb"\((?:[^()\\]|\\.|\((?:[^()\\]|\\.|\((?:[^()\\]|\\.)*\))*\))*\)"  # strings
+        rb"|<<|>>|<[0-9A-Fa-f\s]*>|%[^\r\n]*|\bBI\s.*?\sEI\b|[\[\]]|/[^\s/\[\]()<>%]*|[^\s/\[\]()<>%]+", re.S)
+
+    def _parse_draws(self, stream, names):
+        """Every drawing of the named images, with the graphics state around it: one
+        list of state commands for each open 'q'. Also returns the final depth."""
+        draws, levels, path, clip, start, last = [], [[]], [], None, 0, b""
+        for t in self._TOKEN.finditer(stream):
+            tok = t.group(0)
+            first = tok[:1]
+            if first in b"([/<]>%" or first.isdigit() or first in b"+-." or tok in (b"true", b"false", b"null"):
+                last = tok
+                continue
+            piece, begin, start = stream[start:t.end()].strip(), start, t.end()
+            if tok == b"q":
+                levels.append([])
+            elif tok == b"Q":
+                if len(levels) > 1:
+                    levels.pop()
+            elif tok in self._PATH_OPS:
+                path.append(piece)
+            elif tok in (b"W", b"W*"):
+                clip = tok
+            elif tok in self._PAINT_OPS:
+                if clip:
+                    levels[-1].append((b"W", b" ".join(path + [clip, b"n"])))
+                path, clip = [], None
+            elif tok in self._STATE_OPS:
+                levels[-1].append((tok, piece))
+            elif tok == b"Do" and last[1:].decode("latin-1") in names:
+                draws.append({"start": begin, "end": t.end(), "name": last, "levels": [list(x) for x in levels]})
+        return draws, len(levels) - 1
+
+    def _find_draws(self, page):
+        """The page's content as one stream, with every image it draws directly.
+        Returns None when it draws none."""
         direct = [i for i in page.get_images(full=True) if i[9] == 0]
         if not direct:
-            return False
+            return None
         page.clean_contents()
         contents = page.get_contents()
         if not contents:
-            return False
+            return None
         stream = self.doc.xref_stream(contents[0])
+        names = {i[7] for i in direct}
+        draws, depth = self._parse_draws(stream, names)
+        if depth or any(d["levels"][0] for d in draws):
+            stream = b"q\n" + stream + b"\n" + b"Q " * (depth + 1)
+            draws, _ = self._parse_draws(stream, names)
+        return {"xref": contents[0], "stream": stream, "draws": draws, "names": {i[7]: i[0] for i in direct}}
 
-        def draws(names):
-            alt = b"|".join(re.escape(n.encode()) for n in sorted(names))
-            return list(re.finditer(rb"/(?:" + alt + rb")\s+Do\b", stream))
-
+    @staticmethod
+    def _draw_of(found, image, extra=0):
+        """The drawing command of one image, or None if it can't be reached (for example
+        because it sits inside a reusable block)."""
+        if not found:
+            return None
         # Images are listed in the order they are drawn. When every one is drawn
         # straight from the page, that order finds the right drawing even when the
         # same picture is on the page twice (one copy under several names, which
         # also makes the reported xref unreliable).
-        everything = draws({i[7] for i in direct})
-        if len(everything) == image.get("_total", -1):
-            m = everything[image["_seq"]]
-        else:
-            names = {i[7] for i in direct if i[0] == xref}
-            if not xref or not names:
-                return False
-            matches = draws(names)
-            if image["_nth"] >= len(matches):
-                return False
-            m = matches[image["_nth"]]
-        new = replacement(m.group(0))
-        self.doc.update_stream(contents[0], stream[:m.start()] + new + stream[m.end():])
-        return True
+        if len(found["draws"]) == image.get("_total", -1) + extra:
+            return found["draws"][image["_seq"]]
+        mine = [d for d in found["draws"] if image["_xref"] and
+                found["names"].get(d["name"][1:].decode("latin-1")) == image["_xref"]]
+        return mine[image["_nth"]] if image["_nth"] < len(mine) else None
+
+    @staticmethod
+    def _matrix(m):
+        return f"{m.a:.6f} {m.b:.6f} {m.c:.6f} {m.d:.6f} {m.e:.6f} {m.f:.6f} cm ".encode()
+
+    @staticmethod
+    def _replay(draw):
+        return b"".join(b"q " + b"".join(cmd + b" " for _, cmd in level) for level in draw["levels"][1:])
+
+    def _appearance(self, page, draw, T=None):
+        """One image exactly as it shows on the page (cropping and see-through included),
+        optionally moved by T, as commands that work from the page's starting state."""
+        move = b""
+        if T is not None:
+            P = page.transformation_matrix
+            move = self._matrix(P * T * ~P)
+        return b"q " + move + self._replay(draw) + draw["name"] + b" Do " + b"Q " * len(draw["levels"])
+
+    def _from_start(self, draw, commands):
+        """Commands to run at a drawing's position but from the page's starting state."""
+        return b" " + b"Q " * (len(draw["levels"]) - 1) + commands + self._replay(draw)
+
+    def _splice(self, page, found, changes):
+        stream = found["stream"]
+        for start, end, new in sorted(changes, key=lambda c: c[0], reverse=True):
+            stream = stream[:start] + b" " + new + b" " + stream[end:]
+        self.doc.update_stream(found["xref"], stream)
+        page.clean_contents()  # drops pictures no longer shown, so they don't stay hidden in the file
 
     def _get_image(self, index, image_id):
         images = self.layout(index)["images"]
         if not 0 <= image_id < len(images):
             raise EditError("That image has changed. Please click it again.")
         return images[image_id]
+
+    @staticmethod
+    def _box(image):
+        return fitz.Rect(image["x0"], image["y0"], image["x1"], image["y1"])
+
+    def _transform_image(self, page, image, T, copy=False):
+        """Move, resize, turn or mirror an image by T (page coordinates), keeping its
+        layer. With copy, the original stays and the result goes on top. Returns False
+        if the image isn't reachable."""
+        C = fitz.Matrix(1, 0, 0, -1, 0, 1) * fitz.Matrix(image["_transform"])
+        if abs(C.a * C.d - C.b * C.c) < 1e-9:
+            raise EditError("This image cannot be changed.")
+        found = self._find_draws(page)
+        draw = self._draw_of(found, image)
+        if draw is None:
+            return False
+        if copy:
+            end = len(found["stream"])
+            changes = [(end, end, self._appearance(page, draw, T))]
+        elif any(op == b"W" for level in draw["levels"] for op, _ in level):
+            # Drawn through a crop box: move the box along, or the image would disappear.
+            changes = [(draw["start"], draw["end"], self._from_start(draw, self._appearance(page, draw, T)))]
+        else:
+            # Pulled back through the image's own matrix, T becomes a local 'cm'
+            # that is valid for any rotation.
+            changes = [(draw["start"], draw["end"], b"q " + self._matrix(C * T * ~C) + draw["name"] + b" Do Q")]
+        self._splice(page, found, changes)
+        return True
+
+    @staticmethod
+    def _fit_matrix(old, new):
+        sx, sy = new.width / old.width, new.height / old.height
+        return fitz.Matrix(sx, 0, 0, sy, new.x0 - old.x0 * sx, new.y0 - old.y0 * sy)
+
+    @staticmethod
+    def _check_on_page(page, old, new):
+        # A picture can be the whole page (a scan), so it must not slip out of sight.
+        shown = lambda r: (fitz.Rect(r) & page.rect).get_area() / max(r.get_area(), 1e-6)
+        if shown(new) < 0.5 and shown(new) < shown(old):
+            raise EditError("That would move the image off the page.")
 
     def move_image(self, index, image_id, rect):
         new_rect = fitz.Rect(rect)
@@ -1441,22 +1608,20 @@ class Document:
         def op():
             page = self._page(index)
             image = self._get_image(index, image_id)
-            old = fitz.Rect(image["x0"], image["y0"], image["x1"], image["y1"])
-            # A picture can be the whole page (a scan), so it must not slip out of sight.
-            shown = lambda r: (fitz.Rect(r) & page.rect).get_area() / max(r.get_area(), 1e-6)
-            if shown(new_rect) < 0.5 and shown(new_rect) < shown(old):
-                raise EditError("That would move the image off the page.")
-            sx, sy = new_rect.width / old.width, new_rect.height / old.height
-            # T moves the old box to the new one in page space. Pulled back through
-            # the image's own matrix it becomes a local 'cm' valid for any rotation.
-            T = fitz.Matrix(sx, 0, 0, sy, new_rect.x0 - old.x0 * sx, new_rect.y0 - old.y0 * sy)
-            C = fitz.Matrix(1, 0, 0, -1, 0, 1) * fitz.Matrix(image["_transform"])
-            if abs(C.a * C.d - C.b * C.c) < 1e-9:
-                raise EditError("This image cannot be moved.")
-            M = C * T * ~C
-            cm = f"q {M.a:.6f} {M.b:.6f} {M.c:.6f} {M.d:.6f} {M.e:.6f} {M.f:.6f} cm ".encode()
-            if not self._image_edit_stream(page, image, lambda cmd: cm + cmd + b" Q"):
+            old = self._box(image)
+            self._check_on_page(page, old, new_rect)
+            if not self._transform_image(page, image, self._fit_matrix(old, new_rect)):
                 self._reinsert_image(page, image, old, new_rect)
+        return self.run(op, index)
+
+    def _about_centre(self, index, image_id, M, problem):
+        def op():
+            page = self._page(index)
+            image = self._get_image(index, image_id)
+            cx, cy = (image["x0"] + image["x1"]) / 2, (image["y0"] + image["y1"]) / 2
+            T = fitz.Matrix(1, 0, 0, 1, -cx, -cy) * M * fitz.Matrix(1, 0, 0, 1, cx, cy)
+            if not self._transform_image(page, image, T):
+                raise EditError(problem)
         return self.run(op, index)
 
     def rotate_image(self, index, image_id, degrees=90):
@@ -1464,20 +1629,260 @@ class Document:
         degrees = int(degrees) % 360
         if degrees % 90:
             raise EditError("Images can only be turned in quarter turns.")
+        return self._about_centre(index, image_id, fitz.Matrix(degrees), "This image can't be turned here.")
+
+    def flip_image(self, index, image_id, axis="h"):
+        """Mirror an image left to right ("h") or top to bottom ("v")."""
+        M = fitz.Matrix(-1, 0, 0, 1, 0, 0) if axis == "h" else fitz.Matrix(1, 0, 0, -1, 0, 0)
+        return self._about_centre(index, image_id, M, "This image can't be mirrored here.")
+
+    def duplicate_image(self, index, image_id, rect):
+        """Put a copy of an image at rect, on top of the page."""
+        new_rect = fitz.Rect(rect)
+        if new_rect.is_empty:
+            raise EditError("The image would have no size.")
         def op():
             page = self._page(index)
             image = self._get_image(index, image_id)
-            if not degrees:
-                return
-            cx, cy = (image["x0"] + image["x1"]) / 2, (image["y0"] + image["y1"]) / 2
-            T = fitz.Matrix(1, 0, 0, 1, -cx, -cy) * fitz.Matrix(degrees) * fitz.Matrix(1, 0, 0, 1, cx, cy)
-            C = fitz.Matrix(1, 0, 0, -1, 0, 1) * fitz.Matrix(image["_transform"])
-            if abs(C.a * C.d - C.b * C.c) < 1e-9:
-                raise EditError("This image cannot be turned.")
-            M = C * T * ~C
-            cm = f"q {M.a:.6f} {M.b:.6f} {M.c:.6f} {M.d:.6f} {M.e:.6f} {M.f:.6f} cm ".encode()
-            if not self._image_edit_stream(page, image, lambda cmd: cm + cmd + b" Q"):
-                raise EditError("This image can't be turned here.")
+            old = self._box(image)
+            self._check_on_page(page, old, new_rect)
+            if not self._transform_image(page, image, self._fit_matrix(old, new_rect), copy=True):
+                if not page.is_wrapped:
+                    page.wrap_contents()
+                self._insert(page, new_rect, self._pack(self._picture_of(page, image)))
+        return self.run(op, index)
+
+    def layer_image(self, index, image_id, where="front"):
+        """Bring an image in front of everything on the page, or send it behind."""
+        def op():
+            page = self._page(index)
+            image = self._get_image(index, image_id)
+            behind = [i for i in self.layout(index)["images"] if i["background"] and i["_seq"] != image["_seq"]]
+            found = self._find_draws(page)
+            draw = self._draw_of(found, image)
+            if draw is None:
+                raise EditError("This image's layer can't be changed.")
+            look = self._appearance(page, draw)
+            if where == "front":
+                at, commands = len(found["stream"]), look
+            else:
+                # Behind the text, but still in front of a scanned or full-page picture.
+                base = self._draw_of(found, behind[-1]) if behind else None
+                at = base["end"] if base else 0
+                commands = self._from_start(base, look) if base else look
+            shot = lambda: page.get_pixmap(clip=self._box(image) & page.rect, alpha=False).samples
+            without = None
+            if where != "front":
+                stream = found["stream"]
+                self.doc.update_stream(found["xref"], stream[:draw["start"]] + b" " + stream[draw["end"]:])
+                without = shot()
+            self._splice(page, found, [(draw["start"], draw["end"], b""), (at, at, commands)])
+            if without is not None and shot() == without:
+                raise EditError("The page's own background would cover this image completely, "
+                                "so it was left where it is.")
+        return self.run(op, index)
+
+    # ---- pictures as files
+    def _native(self, xref):
+        """An embedded picture's own pixels, with its transparency."""
+        pix = fitz.Pixmap(self.doc, xref)
+        mask = self.doc.xref_get_key(xref, "SMask")
+        if pix.colorspace is None:
+            raise EditError("This is a stencil, not a picture.")
+        if pix.colorspace.n not in (1, 3):
+            pix = fitz.Pixmap(fitz.csRGB, pix)
+        if mask[0] == "xref":
+            if pix.alpha:
+                pix = fitz.Pixmap(pix, 0)
+            pix = fitz.Pixmap(pix, fitz.Pixmap(self.doc, int(mask[1].split()[0])))
+        return pix
+
+    @staticmethod
+    def _reorient(pix, transpose, flip_x, flip_y):
+        if not (transpose or flip_x or flip_y):
+            return pix
+        import numpy as np
+        a = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, :pix.width * pix.n]
+        a = a.reshape(pix.height, pix.width, pix.n)
+        if transpose:
+            a = a.transpose(1, 0, 2)
+        if flip_x:
+            a = a[:, ::-1]
+        if flip_y:
+            a = a[::-1]
+        return fitz.Pixmap(pix.colorspace, a.shape[1], a.shape[0], np.ascontiguousarray(a).tobytes(), pix.alpha)
+
+    def _render_images(self, page, images):
+        """Some of a page's images on their own, as they look there, on a clear background."""
+        found = self._find_draws(page)
+        draws = [self._draw_of(found, i) for i in images]
+        if any(d is None for d in draws):
+            raise EditError("These pictures are part of a larger drawing, so they can't be used separately.")
+        box = fitz.Rect()
+        dpi = 72
+        for i in images:
+            box |= self._box(i)
+            w, h = self.doc.xref_get_key(i["_xref"], "Width")[1], self.doc.xref_get_key(i["_xref"], "Height")[1]
+            t = i["_transform"]
+            for px, inch in ((w, math.hypot(t[0], t[1]) / 72), (h, math.hypot(t[2], t[3]) / 72)):
+                if str(px).isdigit() and inch:
+                    dpi = max(dpi, int(px) / inch)
+        box &= page.rect
+        if box.is_empty:
+            raise EditError("These pictures are outside the page.")
+        dpi = min(dpi, 600, (24_000_000 / max(box.width * box.height / 5184, 1e-6)) ** 0.5)
+        tmp = fitz.open()
+        try:
+            tmp.insert_pdf(self.doc, from_page=page.number, to_page=page.number, annots=False, links=False)
+            tmp.update_stream(tmp[0].get_contents()[0], b"".join(self._appearance(page, d) for d in draws))
+            return tmp[0].get_pixmap(matrix=fitz.Matrix(dpi / 72, dpi / 72), clip=box, alpha=True, annots=False), box
+        finally:
+            tmp.close()
+
+    def _picture_of(self, page, image):
+        """One image the way up it appears on the page, at its full resolution."""
+        a, b, c, d = image["_transform"][:4]
+        size = max(abs(a), abs(b), abs(c), abs(d), 1e-6)
+        try:
+            if max(abs(b), abs(c)) < size * 1e-3:
+                return self._reorient(self._native(image["_xref"]), False, a < 0, d < 0)
+            if max(abs(a), abs(d)) < size * 1e-3:
+                return self._reorient(self._native(image["_xref"]), True, c < 0, b < 0)
+        except Exception:
+            pass  # an unusual picture: draw it instead
+        try:
+            return self._render_images(page, [image])[0]
+        except EditError:
+            return page.get_pixmap(matrix=fitz.Matrix(3, 3), clip=self._box(image), alpha=False)
+
+    def image_png(self, index, image_id) -> bytes:
+        page = self._page(index)
+        return self._picture_of(page, self._get_image(index, image_id)).tobytes("png")
+
+    def image_file(self, index, image_id):
+        """An image to keep as a file: the original JPEG when it is shown as it was stored,
+        otherwise a PNG. Returns (bytes, extension)."""
+        page = self._page(index)
+        image = self._get_image(index, image_id)
+        a, b, c, d = image["_transform"][:4]
+        try:
+            raw = self.doc.extract_image(image["_xref"])
+            if (raw and raw["ext"] == "jpeg" and not raw.get("smask") and raw.get("colorspace") in (1, 3)
+                    and a > 0 and d > 0 and max(abs(b), abs(c)) < 1e-3 * a):
+                return raw["image"], "jpg"
+        except Exception:
+            pass
+        return self._picture_of(page, image).tobytes("png"), "png"
+
+    @staticmethod
+    def _picture(data):
+        """A picture ready to go into a PDF: the right way up (phone photos often only
+        carry a note saying how to turn them) and no larger than it needs to be."""
+        try:
+            pix = fitz.Pixmap(data)
+        except Exception as exc:
+            raise EditError("That image can't be opened. Please use JPG, PNG or WebP.") from exc
+        if data[:2] == b"\xff\xd8":
+            turn = exif_orientation(data)
+            if turn == 1:
+                return data, pix.width, pix.height
+            if pix.colorspace is None or pix.colorspace.n not in (1, 3):
+                pix = fitz.Pixmap(fitz.csRGB, pix)
+            pix = Document._reorient(pix, turn >= 5, turn in (2, 3, 7, 6), turn in (3, 4, 7, 8))
+            return pix.tobytes("jpg", jpg_quality=95), pix.width, pix.height
+        return Document._pack(pix, data), pix.width, pix.height
+
+    @staticmethod
+    def _pack(pix, png=None):
+        """PNG, or JPEG for a photo when that is far smaller. A see-through picture
+        becomes a pair: its colours, and a mask saying how solid each point is."""
+        if pix.colorspace is None or pix.colorspace.n not in (1, 3):
+            return png or pix.tobytes("png")
+        if pix.alpha:
+            import numpy as np
+            a = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, :pix.width * pix.n]
+            a = a.reshape(pix.height, pix.width, pix.n)
+            if a[..., -1].min() < 255:
+                colours, mask = Document._spread_colours(a)
+                w, h = pix.width, pix.height
+                return (Document._pack(fitz.Pixmap(pix.colorspace, w, h, colours.tobytes(), 0)),
+                        fitz.Pixmap(fitz.csGRAY, w, h, mask.tobytes(), 0).tobytes("png"))
+            pix, png = fitz.Pixmap(pix, 0), None
+        if not png or png[:4] != b"\x89PNG":
+            png = pix.tobytes("png")
+        jpg = pix.tobytes("jpg", jpg_quality=95)
+        return jpg if len(jpg) < 0.4 * len(png) else png
+
+    @staticmethod
+    def _spread_colours(a):
+        """Split a picture into colours and mask. Clear points are stored as black, and
+        viewers blend them into the edges as a dark outline when they scale the picture,
+        so they get the colour of their surroundings instead."""
+        import numpy as np
+        h, w, n = a.shape
+        mask = a[..., -1].copy()
+        solid = np.maximum(mask, 1).astype(np.uint32)
+        size, clear = 8, mask == 0
+        bh, bw = -(-h // size), -(-w // size)
+        blocks = lambda x: np.add.reduceat(np.add.reduceat(x.astype(np.uint32), np.arange(0, h, size), 0),
+                                           np.arange(0, w, size), 1).astype(np.float64)
+        def around(x):                       # each block together with its neighbours
+            q = np.pad(x, 1)
+            return sum(q[1 + dy:1 + dy + bh, 1 + dx:1 + dx + bw] for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+        weight = around(blocks(mask))
+        colours = np.empty((h, w, n - 1), np.uint8)
+        for c in range(n - 1):               # the stored colours are already multiplied by the mask
+            plane = np.minimum(a[..., c] * np.uint32(255) // solid, 255).astype(np.uint8)
+            total = around(blocks(a[..., c]))
+            near = np.where(weight > 0, total * 255 / np.maximum(weight, 1),
+                            total.sum() * 255 / max(weight.sum(), 1))
+            fill = np.clip(near, 0, 255).astype(np.uint8).repeat(size, 0).repeat(size, 1)[:h, :w]
+            colours[..., c] = np.where(clear, fill, plane)
+        return colours, mask
+
+    @staticmethod
+    def _insert(page, rect, data):
+        """Draw a packed picture on top of the page, filling rect."""
+        picture, mask = data if isinstance(data, tuple) else (data, None)
+        page.insert_image(fitz.Rect(rect), stream=picture, mask=mask, keep_proportion=False)
+
+    def _put_in_place(self, page, image, rect, data, also_remove=()):
+        """Draw a new picture at rect in an existing image's layer, instead of it."""
+        rect = fitz.Rect(rect)
+        if not page.is_wrapped:
+            page.wrap_contents()
+        self._insert(page, rect, data)
+        found = self._find_draws(page)
+        old = [self._draw_of(found, i, 1) for i in (image, *also_remove)]
+        new = found["draws"][-1]
+        if old[0] is None or old[0] is new or None in old:
+            if also_remove:
+                raise EditError("These pictures are part of a larger drawing, so they can't be merged.")
+            # Not reachable: cover the old one and draw the new one on top.
+            name = found["names"][new["name"][1:].decode("latin-1")]
+            self._splice(page, found, [(new["start"], new["end"], b"")])
+            self._erase_region(page, self._box(image))
+            self._insert(page, rect, data)
+            return
+        look = b"".join(cmd + b" " for level in old[0]["levels"] for op, cmd in level if op == b"gs")
+        if also_remove:
+            look = b""  # see-through is already part of the merged picture
+        place = fitz.Matrix(1, 0, 0, -1, 0, 1) * fitz.Matrix(rect.width, 0, 0, rect.height, rect.x0, rect.y0)
+        commands = b"q " + look + self._matrix(place * ~page.transformation_matrix) + new["name"] + b" Do Q "
+        self._splice(page, found, [(new["start"], new["end"], b""),
+                                   (old[0]["start"], old[0]["end"], self._from_start(old[0], commands))]
+                     + [(d["start"], d["end"], b"") for d in old[1:]])
+
+    def merge_images(self, index, image_ids):
+        """Join several images on a page into one picture that looks the same."""
+        def op():
+            page = self._page(index)
+            images = sorted((self._get_image(index, int(i)) for i in set(image_ids)), key=lambda i: i["_seq"])
+            if len(images) < 2:
+                raise EditError("Choose at least two pictures to merge.")
+            pix, box = self._render_images(page, images)
+            self._put_in_place(page, images[-1], box, self._pack(pix), images[:-1])
+            return [box.x0, box.y0, box.x1, box.y1]
         return self.run(op, index)
 
     def _reinsert_image(self, page, image, old, new_rect):
@@ -1485,47 +1890,55 @@ class Document:
         # the area would carry whatever is underneath, such as a scanned page.
         png = None
         try:
-            pix = fitz.Pixmap(self.doc, image["_xref"])
-            mask = self.doc.xref_get_key(image["_xref"], "SMask")
-            if mask[0] == "xref":
-                pix = fitz.Pixmap(pix, fitz.Pixmap(self.doc, int(mask[1].split()[0])))
-            if pix.colorspace and pix.colorspace.n not in (1, 3):
-                pix = fitz.Pixmap(fitz.csRGB, pix)
+            pix = self._native(image["_xref"])
             if abs(pix.width / pix.height - old.width / old.height) < 0.05 * old.width / old.height:
-                png = pix.tobytes("png")
+                png = self._pack(pix)
         except Exception:
             png = None
         if png is None:
             png = page.get_pixmap(matrix=fitz.Matrix(3, 3), clip=old, alpha=False).tobytes("png")
         self._erase_region(page, old)
-        page.insert_image(new_rect, stream=png, keep_proportion=False)
+        self._insert(page, new_rect, png)
 
     def delete_image(self, index, image_id):
         def op():
             page = self._page(index)
             image = self._get_image(index, image_id)
-            if not self._image_edit_stream(page, image, lambda cmd: b""):
-                self._erase_region(page, fitz.Rect(image["x0"], image["y0"], image["x1"], image["y1"]))
+            found = self._find_draws(page)
+            draw = self._draw_of(found, image)
+            if draw is None:
+                self._erase_region(page, self._box(image))
+            else:
+                self._splice(page, found, [(draw["start"], draw["end"], b"")])
         return self.run(op, index)
 
-    def replace_image(self, index, image_id, data):
+    def replace_image(self, index, image_id, data, rect=None):
+        """Swap an image for another picture in the same layer. It goes at rect, or is
+        centred in the old image's place with its own proportions."""
+        data, w, h = self._picture(data)
         def op():
             page = self._page(index)
             image = self._get_image(index, image_id)
-            rect = fitz.Rect(image["x0"], image["y0"], image["x1"], image["y1"])
-            if not self._image_edit_stream(page, image, lambda cmd: b""):
-                self._erase_region(page, rect)
-            if not page.is_wrapped:
-                page.wrap_contents()
-            page.insert_image(rect, stream=data, keep_proportion=True)
+            old = self._box(image)
+            if rect is not None:
+                new = fitz.Rect(rect)
+                if new.is_empty:
+                    raise EditError("The image would have no size.")
+                self._check_on_page(page, old, new)
+            else:
+                k = min(old.width / w, old.height / h)
+                cx, cy = (old.x0 + old.x1) / 2, (old.y0 + old.y1) / 2
+                new = fitz.Rect(cx - w * k / 2, cy - h * k / 2, cx + w * k / 2, cy + h * k / 2)
+            self._put_in_place(page, image, new, data)
         return self.run(op, index)
 
     def add_image(self, index, rect, data):
+        data, _, _ = self._picture(data)
         def op():
             page = self._page(index)
             if not page.is_wrapped:
                 page.wrap_contents()
-            page.insert_image(fitz.Rect(rect), stream=data, keep_proportion=False)
+            self._insert(page, rect, data)
         return self.run(op, index)
 
     def erase(self, index, rect):
@@ -1653,10 +2066,12 @@ class Document:
                     page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE,
                                           graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
                                           text=fitz.PDF_REDACT_TEXT_NONE)
-                # Last placements first, so that counting them stays valid.
-                for image, _ in sorted(area["images"], key=lambda i: -i[0]["_nth"]):
-                    if not self._image_edit_stream(page, image, lambda cmd: b""):
+                if area["images"]:
+                    found = self._find_draws(page)
+                    draws = [self._draw_of(found, image) for image, _ in area["images"]]
+                    if None in draws:
                         raise EditError("An image in that area can't be moved. Use Copy here instead.")
+                    self._splice(page, found, [(d["start"], d["end"], b"") for d in draws])
 
             if not dest.is_wrapped:
                 dest.wrap_contents()
