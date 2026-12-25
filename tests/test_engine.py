@@ -1432,6 +1432,80 @@ def test_combine_pictures_and_pdfs():
         _cleanup(server)
 
 
+def test_website_needs_a_password():
+    import io
+    names = ("PDF_EDITOR_PASSWORD", "RENDER_EXTERNAL_HOSTNAME", "PDF_EDITOR_ALLOWED_HOSTS")
+    site = {"base_url": "https://demo.onrender.com"}
+    word = "only for this test"
+
+    def start(**env):
+        for n in names:
+            os.environ.pop(n, None)
+        os.environ.update(env)
+        return _server()
+
+    try:
+        # At home: no password, no sign-in, and other addresses are refused.
+        server, c = start()
+        assert c.get("/").status_code == 200 and c.get("/api/session").json == {"signIn": False}
+        assert c.get("/", **site).status_code == 403
+        _cleanup(server)
+        # A website without a password, or with a weak one, stays locked even if its address is allowed.
+        for env in ({}, {"PDF_EDITOR_PASSWORD": "short"}, {"PDF_EDITOR_ALLOWED_HOSTS": "demo.onrender.com"}):
+            server, c = start(RENDER_EXTERNAL_HOSTNAME="demo.onrender.com", **env)
+            for path in ("/", "/login", "/api/library", "/api/tabs", "/static/app.js"):
+                assert c.get(path, **site).status_code == 403, (env, path)
+            _cleanup(server)
+
+        server, c = start(RENDER_EXTERNAL_HOSTNAME="demo.onrender.com", PDF_EDITOR_PASSWORD=word)
+        assert c.get("/", base_url="https://evil.example").status_code == 403
+        r = c.get("/", **site)
+        assert r.status_code == 302 and r.headers["Location"].endswith("/login")
+        assert b"password" in c.get("/login", **site).data
+        # Every other address is closed without signing in, whatever its method.
+        for rule in server.app.url_map.iter_rules():
+            if rule.rule in ("/", "/login"):
+                continue
+            path = rule.rule
+            for a in rule.arguments:
+                path = re_sub(a, path)
+            for method in rule.methods - {"HEAD", "OPTIONS"}:
+                r = c.open(path, method=method, **site)
+                assert r.status_code == 401 and r.json["signIn"], (method, path, r.status_code)
+        r = c.post("/login", data={"password": word}, **site)
+        cookie = r.headers["Set-Cookie"]
+        assert r.status_code == 302 and all(x in cookie for x in ("HttpOnly", "Secure", "SameSite=Lax")), cookie
+        assert c.get("/", **site).status_code == 200
+        pdf = open(f"{DIR}/reportlab.pdf", "rb").read()
+        r = c.post("/api/open", data={"file": (io.BytesIO(pdf), "a.pdf")}, **site)
+        assert r.status_code == 200, r.json
+        r = c.get(f"/api/page/0.png?doc={r.json['id']}", **site)
+        assert r.status_code == 200 and r.headers["Cache-Control"] == "private, no-store"
+        stranger = server.app.test_client()
+        stranger.set_cookie("pdf_editor", "made-up", domain="demo.onrender.com")
+        assert stranger.get("/api/tabs", **site).status_code == 401
+        # Signing out ends the session on the server too, not just in this browser.
+        kept = c.get_cookie("pdf_editor", domain="demo.onrender.com").value
+        assert c.post("/logout", **site).status_code == 302
+        stranger.set_cookie("pdf_editor", kept, domain="demo.onrender.com")
+        assert stranger.get("/api/tabs", **site).status_code == 401
+        # Guessing is stopped, and then even the right password has to wait.
+        codes = [stranger.post("/login", data={"password": f"guess {n}"}, **site).status_code for n in range(6)]
+        assert codes == [401] * 5 + [429], codes
+        assert stranger.post("/login", data={"password": word}, **site).status_code == 429
+        server.failures[:] = [(t - 301, v) for t, v in server.failures]
+        assert stranger.post("/login", data={"password": word}, **site).status_code == 302
+        _cleanup(server)
+    finally:
+        for n in names:
+            os.environ.pop(n, None)
+
+
+def re_sub(name, path):
+    import re
+    return re.sub(rf"<(?:\w+:)?{name}>", "0", path)
+
+
 def test_real_file_any_edit(path=None):
     notes = []
     for path in EXTRA:

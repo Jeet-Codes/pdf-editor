@@ -18,6 +18,14 @@ Then open http://localhost:8765. Saved PDFs are kept in the `pdf-editor-data` vo
 - **Fonts:** the image uses free fonts with the same letter widths as Arial, Times New Roman, Courier New, Calibri and Cambria. Other fonts are replaced by the closest one.
 - **Settings:** `PDF_EDITOR_PORT` (default 8765), `PDF_EDITOR_DATA` (default `/data`) and `PDF_EDITOR_ALLOWED_HOSTS`, a comma-separated list of extra host names allowed in the address bar.
 
+### On a website (such as Render)
+
+The editor stays locked on a website until you give it a password. On Render, deploy this repository as a Docker web service, then under **Environment** add `PDF_EDITOR_PASSWORD` with a password of at least 10 characters, and deploy again. Never put the password in the code. Elsewhere, also set `PDF_EDITOR_ALLOWED_HOSTS` to the site's address, and use HTTPS.
+
+- **One shared workspace:** everyone with the password sees the same PDFs and signatures. There are no separate accounts.
+- **Storage:** Saved PDFs are kept in `/data`. Without a persistent disk there, they are lost whenever the site restarts.
+- **Privacy:** files are uploaded to the website's server. Use the copy on your own computer for private documents.
+
 ## What you can do
 
 | To do this | Do this |

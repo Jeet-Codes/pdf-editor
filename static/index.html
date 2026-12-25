@@ -57,6 +57,7 @@
   <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/></symbol>
   <symbol id="i-images" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="18" rx="1.5"/><rect x="13" y="3" width="8" height="18" rx="1.5"/><path d="m5 16 2-3 2 3"/><path d="m15 16 2-3 2 3"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol>
 </svg>
@@ -69,6 +70,7 @@
   <span class="grow"></span>
   <button id="paletteBtn" class="navbtn" data-tip="Find any action" data-key="Ctrl+K" aria-label="Find any action"><svg class="ic"><use href="#i-search"/></svg><span>Find</span></button>
   <button id="themeBtn" class="navbtn" data-tip="Light or dark" aria-label="Switch between light and dark"><svg class="ic"><use id="themeIcon" href="#i-moon"/></svg><span id="themeLabel">Dark</span></button>
+  <form id="signOut" method="post" action="/logout" hidden><button class="navbtn" data-tip="Sign out of this site" aria-label="Sign out"><svg class="ic"><use href="#i-logout"/></svg><span>Sign out</span></button></form>
 </nav>
 
 <div id="app">
@@ -331,7 +333,7 @@
         <li><svg class="ic"><use href="#i-scan"/></svg><div><b>Read scanned pages</b><span>Makes their words editable</span></div></li>
         <li><svg class="ic"><use href="#i-grid"/></svg><div><b>Combine and reorder</b><span>Join PDFs and pictures, then arrange every page</span></div></li>
         <li><svg class="ic"><use href="#i-unlock"/></svg><div><b>Unlock and edit</b><span>Enter the password once, then edit freely</span></div></li>
-        <li><svg class="ic"><use href="#i-lock"/></svg><div><b>Private by design</b><span>Your files stay on this computer</span></div></li>
+        <li><svg class="ic"><use href="#i-lock"/></svg><div><b id="privacyTitle">Private by design</b><span id="privacyText">Your files stay on this computer</span></div></li>
       </ul>
       <div id="homeRecent" hidden>
         <div class="sectionhead">

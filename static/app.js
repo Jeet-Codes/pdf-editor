@@ -28,6 +28,7 @@ async function api(url, options) {
   const type = res.headers.get("content-type") || "";
   const body = type.includes("json") ? await res.json() : null;
   if (!res.ok) {
+    if (res.status === 401 && body && body.signIn) location.href = "/login";
     const err = new Error((body && body.error) || "Something went wrong.");
     err.status = res.status; err.body = body;
     throw err;
@@ -1551,6 +1552,13 @@ function setTheme(dark) {
 setTheme(document.documentElement.dataset.theme === "dark");
 const toggleTheme = () => setTheme(document.documentElement.dataset.theme !== "dark");
 $("#themeBtn").onclick = toggleTheme;
+// On a password-protected site, offer to sign out and don't claim files stay on this computer.
+api("/api/session").then(({ signIn }) => {
+  $("#signOut").hidden = !signIn;
+  if (!signIn) return;
+  $("#privacyTitle").textContent = "Password protected";
+  $("#privacyText").textContent = "Files are kept on this website's server";
+}).catch(() => {});
 
 // Side panels: closed by choice on a wide screen, opened on demand on a narrow one.
 const narrow = window.matchMedia("(max-width: 1024px)");

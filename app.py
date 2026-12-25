@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import glob
+import hashlib
+import hmac
 import io
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 import tempfile
@@ -16,7 +19,7 @@ import zipfile
 import webbrowser
 
 import fitz
-from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from flask import Flask, abort, jsonify, redirect, request, send_file, send_from_directory
 
 from engine import Document, EditError, PasswordRequired, picture_to_pdf
 
@@ -25,6 +28,12 @@ PORT = int(os.environ.get("PDF_EDITOR_PORT", 8765))
 HOST = os.environ.get("PDF_EDITOR_HOST", "127.0.0.1")
 ALLOWED_HOSTS = {"127.0.0.1", "localhost"} | {
     h.strip().lower() for h in os.environ.get("PDF_EDITOR_ALLOWED_HOSTS", "").split(",") if h.strip()}
+# On a website the editor needs a password; at home it doesn't. Render sets its own address here.
+PASSWORD = os.environ.get("PDF_EDITOR_PASSWORD", "")
+MIN_PASSWORD = 10
+RENDER_HOST = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip().lower()
+if RENDER_HOST:
+    ALLOWED_HOSTS.add(RENDER_HOST)
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 app = Flask(__name__, static_folder=None)
@@ -114,6 +123,100 @@ def only_local():
     host = request.host.rsplit(":", 1)[0].strip("[]").lower()
     if host not in ALLOWED_HOSTS:
         abort(403)
+
+
+# ---- signing in (only when PDF_EDITOR_PASSWORD is set)
+SIGN_IN_DAYS = 7
+TRIES, TRIES_ALL, TRIES_WINDOW = 5, 30, 300  # wrong passwords per visitor, and in total, per 5 minutes
+sessions: dict[str, float] = {}  # hash of each signed-in browser's cookie -> when it ends
+failures: list[tuple[float, str]] = []
+sign_in_lock = threading.Lock()
+
+
+def token_key(token):
+    return hashlib.sha256((token or "").encode()).hexdigest()
+
+
+def signed_in():
+    with sign_in_lock:
+        return sessions.get(token_key(request.cookies.get("pdf_editor")), 0) > time.time()
+
+
+def login_page(message="", status=200):
+    with open(os.path.join(HERE, "static", "login.html"), encoding="utf-8") as f:
+        page = f.read()
+    if message:
+        page = page.replace("<!--message-->", f'<p class="bad" role="alert">{message}</p>')
+    return page, status, {"Content-Type": "text/html; charset=utf-8"}
+
+
+@app.before_request
+def need_sign_in():
+    if RENDER_HOST and not PASSWORD or PASSWORD and len(PASSWORD) < MIN_PASSWORD:
+        # Never show anyone's documents on a website that isn't protected yet.
+        return ("<h1>PDF Editor is locked</h1><p>To open it, set <code>PDF_EDITOR_PASSWORD</code> to a password of at "
+                f"least {MIN_PASSWORD} characters in your hosting settings (on Render: Environment), "
+                "then deploy again.</p>"), 403
+    if not PASSWORD or request.path == "/login" or signed_in():
+        return None
+    if request.path == "/":
+        return redirect("/login")
+    return jsonify(error="Please sign in again.", signIn=True), 401
+
+
+@app.after_request
+def protect(resp):
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "same-origin"
+    if PASSWORD and not request.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "private, no-store"  # nothing in between may keep a copy
+    return resp
+
+
+@app.get("/login")
+def login_form():
+    return redirect("/") if not PASSWORD or signed_in() else login_page()
+
+
+@app.post("/login")
+def login():
+    if not PASSWORD:
+        return redirect("/")
+    if (request.content_length or 0) > 4096:
+        abort(413)
+    now, visitor = time.time(), request.headers.get("X-Forwarded-For") or request.remote_addr or ""
+    given = request.form.get("password", "")
+    with sign_in_lock:
+        failures[:] = [f for f in failures if f[0] > now - TRIES_WINDOW]
+        if len(failures) >= TRIES_ALL or sum(v == visitor for _, v in failures) >= TRIES:
+            return login_page("Too many wrong tries. Please wait 5 minutes.", 429)
+        if not hmac.compare_digest(given.encode(), PASSWORD.encode()):
+            failures.append((now, visitor))
+            return login_page("That password isn't right.", 401)
+        for key in [k for k, end in sessions.items() if end <= now]:
+            del sessions[key]
+        token = secrets.token_urlsafe(32)
+        sessions[token_key(token)] = now + SIGN_IN_DAYS * 86400
+    resp = redirect("/")
+    https = request.is_secure or request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip() == "https"
+    resp.set_cookie("pdf_editor", token, max_age=SIGN_IN_DAYS * 86400, httponly=True, samesite="Lax",
+                    secure=https or bool(RENDER_HOST))
+    return resp
+
+
+@app.post("/logout")
+def logout():
+    with sign_in_lock:
+        sessions.pop(token_key(request.cookies.get("pdf_editor")), None)
+    resp = redirect("/login")
+    resp.delete_cookie("pdf_editor")
+    return resp
+
+
+@app.get("/api/session")
+def session_info():
+    return jsonify(signIn=bool(PASSWORD))
 
 
 @app.errorhandler(EditError)
